@@ -9,6 +9,8 @@
 #import "OpenKeyManager.h"
 
 extern void OpenKeyInit(void);
+extern void RequestNewSession(void);
+extern void OpenKeyResetModifierState(void);
 
 extern CGEventRef OpenKeyCallback(CGEventTapProxy proxy,
                                   CGEventType type,
@@ -29,9 +31,24 @@ static BOOL _isInited = NO;
 static CFMachPortRef      eventTap;
 static CGEventMask        eventMask;
 static CFRunLoopSourceRef runLoopSource;
+static NSTimer*           _eventTapWatchdogTimer = nil;
 
 +(BOOL)isInited {
     return _isInited;
+}
+
++(void)startEventTapWatchdog {
+    if (_eventTapWatchdogTimer != nil) {
+        [_eventTapWatchdogTimer invalidate];
+        _eventTapWatchdogTimer = nil;
+    }
+    _eventTapWatchdogTimer = [NSTimer timerWithTimeInterval:5.0
+                                                     target:self
+                                                   selector:@selector(ensureEventTapActive)
+                                                   userInfo:nil
+                                                    repeats:YES];
+    _eventTapWatchdogTimer.tolerance = 1.0;
+    [[NSRunLoop mainRunLoop] addTimer:_eventTapWatchdogTimer forMode:NSRunLoopCommonModes];
 }
 
 +(BOOL)initEventTap {
@@ -48,15 +65,24 @@ static CFRunLoopSourceRef runLoopSource;
                  (1 << kCGEventLeftMouseDown) |
                  (1 << kCGEventRightMouseDown)); //a drag always follows a mouse down, which already starts a new word
     
-    eventTap = CGEventTapCreate(kCGSessionEventTap,
+    // Tap after kCGSessionEventTap so synthetic replacements do not re-trigger
+    // Chrome Remote Desktop / screen-sharing local input monitors (PR #340).
+    eventTap = CGEventTapCreate(kCGAnnotatedSessionEventTap,
                                 kCGHeadInsertEventTap,
-                                0,
+                                kCGEventTapOptionDefault,
                                 eventMask,
                                 OpenKeyCallback,
                                 NULL);
+    if (!eventTap) {
+        eventTap = CGEventTapCreate(kCGSessionEventTap,
+                                    kCGTailAppendEventTap,
+                                    kCGEventTapOptionDefault,
+                                    eventMask,
+                                    OpenKeyCallback,
+                                    NULL);
+    }
     
     if (!eventTap) {
-        
         fprintf(stderr, "failed to create event tap\n");
         return NO;
     }
@@ -72,27 +98,50 @@ static CFRunLoopSourceRef runLoopSource;
     // Enable the event tap.
     CGEventTapEnable(eventTap, true);
     
+    [self startEventTapWatchdog];
+    
     return YES;
 }
 
 // Called from OpenKeyCallback when macOS reports that it turned our tap off.
 // Only this file owns `eventTap`, so re-enabling has to happen here.
 void OpenKeyReEnableEventTap(void) {
-    if (eventTap) {
+    if (eventTap && CFMachPortIsValid(eventTap)) {
         CGEventTapEnable(eventTap, true);
     }
 }
 
++(void)ensureEventTapActive {
+    if (!_isInited)
+        return;
+    if (!eventTap || !CFMachPortIsValid(eventTap)) {
+        [self stopEventTap];
+        [self initEventTap];
+        OpenKeyResetModifierState();
+        RequestNewSession();
+    } else if (!CGEventTapIsEnabled(eventTap)) {
+        CGEventTapEnable(eventTap, true);
+        OpenKeyResetModifierState();
+        RequestNewSession();
+    }
+}
+
 +(BOOL)stopEventTap {
+    if (_eventTapWatchdogTimer != nil) {
+        [_eventTapWatchdogTimer invalidate];
+        _eventTapWatchdogTimer = nil;
+    }
     if (_isInited) { //release all object
-        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
-        CFRelease(runLoopSource);
-        runLoopSource = nil;
-        
-        CFMachPortInvalidate(eventTap);
-        CFRelease(eventTap);
-        eventTap = nil;
-        
+        if (runLoopSource != nil) {
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
+            CFRelease(runLoopSource);
+            runLoopSource = nil;
+        }
+        if (eventTap != nil) {
+            CFMachPortInvalidate(eventTap);
+            CFRelease(eventTap);
+            eventTap = nil;
+        }
         _isInited = false;
     }
     return YES;
