@@ -79,21 +79,29 @@ static void convert(const string& str, vector<Uint32>& outData) {
  */
 void initMacroMap(const Byte* pData, const int& size) {
     macroMap.clear();
+    if (pData == NULL || size < 2)
+        return;
     Uint16 macroCount = 0;
     Uint32 cursor = 0;
-    if (size >= 2) {
-        memcpy(&macroCount, pData + cursor, 2);
-        cursor+=2;
-    }
+    memcpy(&macroCount, pData + cursor, 2);
+    cursor += 2;
     Uint8 macroTextSize;
     Uint16 macroContentSize;
     for (int i = 0; i < macroCount; i++) {
+        if (cursor >= (Uint32)size)
+            break;
         macroTextSize = pData[cursor++];
+        if (cursor + macroTextSize > (Uint32)size)
+            break;
         string macroText((char*)pData + cursor, macroTextSize);
         cursor += macroTextSize;
         
+        if (cursor + 2 > (Uint32)size)
+            break;
         memcpy(&macroContentSize, pData + cursor, 2);
-        cursor+=2;
+        cursor += 2;
+        if (cursor + macroContentSize > (Uint32)size)
+            break;
         string macroContent((char*)pData + cursor, macroContentSize);
         cursor += macroContentSize;
         
@@ -132,7 +140,10 @@ void getMacroSaveData(vector<Byte>& outData) {
 static bool modifyCaseUnicode(Uint32& code, const bool& isUpperCase=true) {
     _charBuff = code;
     if (!(code & CHAR_CODE_MASK)) { //for normal char
-        code &= isUpperCase ? CAPS_MASK :  ~CAPS_MASK;
+        if (isUpperCase)
+            code |= CAPS_MASK;
+        else
+            code &= ~CAPS_MASK;
         return code != _charBuff;
     }
     
@@ -240,9 +251,15 @@ bool deleteMacro(const string& macroText) {
 }
 
 void onTableCodeChange() {
+    map<vector<Uint32>, MacroData> updated;
     for (std::map<vector<Uint32>, MacroData>::iterator it = macroMap.begin(); it != macroMap.end(); ++it) {
-        convert(it->second.macroContent, it->second.macroContentCode);
+        MacroData data = it->second;
+        vector<Uint32> key;
+        convert(data.macroText, key);
+        convert(data.macroContent, data.macroContentCode);
+        updated[key] = std::move(data);
     }
+    macroMap.swap(updated);
 }
 
 void saveToFile(const string& path) {

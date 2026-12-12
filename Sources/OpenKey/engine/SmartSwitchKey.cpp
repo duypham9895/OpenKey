@@ -18,17 +18,19 @@ static Int8 _cacheData = 0; //use cache for faster
 
 void initSmartSwitchKey(const Byte* pData, const int& size) {
     _smartSwitchKeyData.clear();
-    if (pData == NULL) return;
+    _cacheKey.clear();
+    _cacheData = 0;
+    if (pData == NULL || size < 2) return;
     Uint16 count = 0;
     Uint32 cursor = 0;
-    if (size >= 2) {
-        memcpy(&count, pData + cursor, 2);
-        cursor+=2;
-    }
+    memcpy(&count, pData + cursor, 2);
+    cursor += 2;
     Uint8 bundleIdSize;
     Uint8 value;
     for (int i = 0; i < count; i++) {
+        if (cursor >= (Uint32)size) break;
         bundleIdSize = pData[cursor++];
+        if (cursor + bundleIdSize + 1 > (Uint32)size) break;
         string bundleId((char*)pData + cursor, bundleIdSize);
         cursor += bundleIdSize;
         value = pData[cursor++];

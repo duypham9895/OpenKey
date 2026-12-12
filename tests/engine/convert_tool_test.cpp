@@ -55,11 +55,12 @@ int main() {
     convertToolToCapsEachWord = true;
     check("remove-mark-caps-each", convertUtil("tiếng việt ơi"), "Tieng Viet Oi");
 
-    // 4. removeMark combined with CapsFirstLetter
+    // 4. removeMark combined with CapsFirstLetter (capitalizes first letter of each sentence)
     resetConvertFlags();
     convertToolRemoveMark = true;
     convertToolToCapsFirstLetter = true;
-    check("remove-mark-caps-first", convertUtil("ơi. tiếng việt"), "Oi. tieng viet");
+    check("remove-mark-caps-first", convertUtil("ơi. tiếng việt"), "Oi. Tieng viet");
+    check("remove-mark-caps-first-comma", convertUtil("ơi, tiếng việt"), "Oi, tieng viet");
 
     // 5. removeMark combined with AllCaps / AllNonCaps
     resetConvertFlags();
