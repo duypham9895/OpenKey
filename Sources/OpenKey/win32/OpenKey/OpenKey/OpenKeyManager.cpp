@@ -18,6 +18,7 @@ static vector<LPCTSTR> _inputType = {
 	_T("Telex"),
 	_T("VNI"),
 	_T("Simple Telex"),
+	_T("Simple Telex 2"),
 };
 
 static vector<LPCTSTR> _tableCode = {
@@ -32,6 +33,7 @@ static vector<LPCTSTR> _tableCode = {
 
 extern void OpenKeyInit();
 extern void OpenKeyFree();
+extern void OpenKeyReinitHooks();
 
 unsigned short  OpenKeyManager::_lastKeyCode = 0;
 
@@ -49,6 +51,10 @@ void OpenKeyManager::initEngine() {
 
 void OpenKeyManager::freeEngine() {
 	OpenKeyFree();
+}
+
+void OpenKeyManager::reinitHooks() {
+	OpenKeyReinitHooks();
 }
 
 bool OpenKeyManager::checkUpdate(string& newVersion) {

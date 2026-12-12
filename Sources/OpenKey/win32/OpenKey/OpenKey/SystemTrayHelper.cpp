@@ -25,6 +25,9 @@ redistribute your new version, it MUST be open source.
 #define POPUP_TELEX 910
 #define POPUP_VNI 911
 #define POPUP_SIMPLE_TELEX 912
+#define POPUP_SIMPLE_TELEX_2 913
+#define TRAY_RETRY_TIMER_ID 1
+#define TRAY_RETRY_MAX_COUNT 5
 
 #define POPUP_UNICODE 930
 #define POPUP_TCVN3 931
@@ -60,6 +63,7 @@ map<UINT, LPCTSTR> menuData = {
 	{POPUP_TELEX, _T("Kiểu gõ Telex")},
 	{POPUP_VNI, _T("Kiểu gõ VNI")},
 	{POPUP_SIMPLE_TELEX, _T("Kiểu gõ Simple Telex")},
+	{POPUP_SIMPLE_TELEX_2, _T("Kiểu gõ Simple Telex 2")},
 	{POPUP_UNICODE, _T("Unicode dựng sẵn")},
 	{POPUP_TCVN3, _T("TCVN3 (ABC)")},
 	{POPUP_VNI_WINDOWS, _T("VNI Windows")},
@@ -73,13 +77,43 @@ map<UINT, LPCTSTR> menuData = {
 	{POPUP_OPENKEY_EXIT, _T("Thoát")},
 };
 
+static HINSTANCE ins;
+static int recreateCount = 0;
+static int trayAddRetryCount = 0;
+static bool wtsRegistered = false;
+static bool trayIconAdded = false;
+
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
 	static UINT taskbarCreated;
 
 	switch (message) {
 	case WM_CREATE:
 		taskbarCreated = RegisterWindowMessage(_T("TaskbarCreated"));
+		wtsRegistered = (WTSRegisterSessionNotification(hWnd, NOTIFY_FOR_THIS_SESSION) != FALSE);
 		break;
+	case WM_WTSSESSION_CHANGE:
+		if (wParam == WTS_SESSION_UNLOCK) {
+			OpenKeyManager::reinitHooks();
+		}
+		return 0;
+	case WM_TIMER:
+		if (wParam == TRAY_RETRY_TIMER_ID) {
+			if (Shell_NotifyIcon(NIM_ADD, &nid)) {
+				trayIconAdded = true;
+				KillTimer(hWnd, TRAY_RETRY_TIMER_ID);
+				SystemTrayHelper::updateData();
+			} else if (++trayAddRetryCount >= TRAY_RETRY_MAX_COUNT) {
+				KillTimer(hWnd, TRAY_RETRY_TIMER_ID);
+			}
+			return 0;
+		}
+		return DefWindowProc(hWnd, message, wParam, lParam);
+	case WM_DESTROY:
+		if (wtsRegistered) {
+			WTSUnRegisterSessionNotification(hWnd);
+			wtsRegistered = false;
+		}
+		return 0;
 	case WM_USER+2019:
 		AppDelegate::getInstance()->onControlPanel();
 		break;
@@ -134,6 +168,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 			case POPUP_SIMPLE_TELEX:
 				AppDelegate::getInstance()->onInputType(2);
 				break;
+			case POPUP_SIMPLE_TELEX_2:
+				AppDelegate::getInstance()->onInputType(3);
+				break;
 			case POPUP_UNICODE:
 				AppDelegate::getInstance()->onTableCode(0);
 				break;
@@ -165,8 +202,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 	break;
 	default:
 		// if the taskbar is restarted, add the system tray icon again
-		if (message == taskbarCreated) {
-			Shell_NotifyIcon(NIM_ADD, &nid);
+		if (taskbarCreated != 0 && message == taskbarCreated) {
+			if (Shell_NotifyIcon(NIM_ADD, &nid)) {
+				trayIconAdded = true;
+				SystemTrayHelper::updateData();
+			}
 		}
 		return DefWindowProc(hWnd, message, wParam, lParam);
 	}
@@ -216,6 +256,7 @@ void SystemTrayHelper::createPopupMenu() {
 	AppendMenu(popupMenu, MF_CHECKED, POPUP_TELEX, menuData[POPUP_TELEX]);
 	AppendMenu(popupMenu, MF_CHECKED, POPUP_VNI, menuData[POPUP_VNI]);
 	AppendMenu(popupMenu, MF_CHECKED, POPUP_SIMPLE_TELEX, menuData[POPUP_SIMPLE_TELEX]);
+	AppendMenu(popupMenu, MF_CHECKED, POPUP_SIMPLE_TELEX_2, menuData[POPUP_SIMPLE_TELEX_2]);
 
 	//AppendMenu(popupMenu, MF_POPUP, (UINT_PTR)menuInputType, _T("Kiểu gõ"));
 	AppendMenu(popupMenu, MF_SEPARATOR, 0, 0);
@@ -253,8 +294,13 @@ static void loadTrayIcon() {
 }
 
 void SystemTrayHelper::updateData() {
+	if (!popupMenu || !nid.hWnd) {
+		return;
+	}
 	loadTrayIcon();
-	Shell_NotifyIcon(NIM_MODIFY, &nid);
+	if (trayIconAdded) {
+		Shell_NotifyIcon(NIM_MODIFY, &nid);
+	}
 
 	MODIFY_MENU(popupMenu, POPUP_VIET_ON_OFF, vLanguage);
 	MODIFY_MENU(popupMenu, POPUP_SPELLING, vCheckSpelling);
@@ -263,6 +309,7 @@ void SystemTrayHelper::updateData() {
 	MODIFY_MENU(popupMenu, POPUP_TELEX, vInputType == 0);
 	MODIFY_MENU(popupMenu, POPUP_VNI, vInputType == 1);
 	MODIFY_MENU(popupMenu, POPUP_SIMPLE_TELEX, vInputType == 2);
+	MODIFY_MENU(popupMenu, POPUP_SIMPLE_TELEX_2, vInputType == 3);
 	MODIFY_MENU(popupMenu, POPUP_UNICODE, vCodeTable == 0);
 	MODIFY_MENU(popupMenu, POPUP_TCVN3, vCodeTable == 1);
 	MODIFY_MENU(popupMenu, POPUP_VNI_WINDOWS, vCodeTable == 2);
@@ -313,10 +360,8 @@ void SystemTrayHelper::updateData() {
 	ModifyMenu(popupMenu, POPUP_QUICK_CONVERT, MF_BYCOMMAND | MF_UNCHECKED, POPUP_QUICK_CONVERT, hotKeyString.c_str());
 }
 
-static HINSTANCE ins;
-static int recreateCount = 0;
-
 void SystemTrayHelper::_createSystemTrayIcon(const HINSTANCE& hIns) {
+	ins = hIns;
 	HWND hWnd = createFakeWindow(ins);
 	
 	if (hWnd == NULL) { //Use timer to create
@@ -324,14 +369,16 @@ void SystemTrayHelper::_createSystemTrayIcon(const HINSTANCE& hIns) {
 			PostQuitMessage(0);
 			return;
 		}
-		ins = hIns;
 		SetTimer(NULL, 0, 1000 * 3, (TIMERPROC)&WaitToCreateFakeWindow);
 		++recreateCount;
 		return;
 	}
-	createPopupMenu();
+	if (!popupMenu) {
+		createPopupMenu();
+	}
 
 	//create system tray
+	ZeroMemory(&nid, sizeof(nid));
 	nid.cbSize = sizeof(NOTIFYICONDATA);
 	nid.hWnd = hWnd;
 	nid.uID = TRAY_ICONUID;
@@ -342,12 +389,12 @@ void SystemTrayHelper::_createSystemTrayIcon(const HINSTANCE& hIns) {
 	nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 
 	// Shell_NotifyIcon may fail if the system tray icon is not fully initialized
-	const int maxRetries = 5;
-	for (int attempt = 0; attempt < maxRetries; ++attempt) {
-		if (Shell_NotifyIcon(NIM_ADD, &nid)) {
-			break;
-		}
-		Sleep(1000);
+	if (Shell_NotifyIcon(NIM_ADD, &nid)) {
+		trayIconAdded = true;
+	} else {
+		trayIconAdded = false;
+		trayAddRetryCount = 0;
+		SetTimer(hWnd, TRAY_RETRY_TIMER_ID, 1000, NULL);
 	}
 }
 
@@ -362,5 +409,14 @@ void SystemTrayHelper::createSystemTrayIcon(const HINSTANCE& hIns) {
 }
 
 void SystemTrayHelper::removeSystemTray() {
-	Shell_NotifyIcon(NIM_DELETE, &nid);
+	if (nid.hWnd) {
+		KillTimer(nid.hWnd, TRAY_RETRY_TIMER_ID);
+		if (wtsRegistered) {
+			WTSUnRegisterSessionNotification(nid.hWnd);
+			wtsRegistered = false;
+		}
+		Shell_NotifyIcon(NIM_DELETE, &nid);
+		nid.hWnd = NULL;
+	}
+	trayIconAdded = false;
 }

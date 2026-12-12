@@ -105,11 +105,11 @@ int AppDelegate::run(HINSTANCE hInstance) {
 		return 0;
 	}
 
-	//init OpenKey Engine
-	OpenKeyManager::initEngine();
-
 	//create system tray
 	SystemTrayHelper::createSystemTrayIcon(hInstance);
+
+	//init OpenKey Engine
+	OpenKeyManager::initEngine();
 	SystemTrayHelper::updateData();
 
 	//create main control

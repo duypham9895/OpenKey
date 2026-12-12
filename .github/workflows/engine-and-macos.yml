@@ -1,0 +1,72 @@
+name: Engine and macOS
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Run engine and ConvertTool regression tests
+      run: ./tests/engine/run.sh
+
+    - name: Run engine and ConvertTool tests with ASan and UBSan
+      shell: bash
+      run: |
+        set -euo pipefail
+        WORK=$(mktemp -d)
+        trap 'rm -rf "$WORK"' EXIT
+        ASAN_FLAGS="-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -ISources/OpenKey/engine"
+        clang++ $ASAN_FLAGS tests/engine/engine_harness.cpp \
+          Sources/OpenKey/engine/Engine.cpp Sources/OpenKey/engine/Vietnamese.cpp \
+          Sources/OpenKey/engine/Macro.cpp Sources/OpenKey/engine/SmartSwitchKey.cpp \
+          Sources/OpenKey/engine/ConvertTool.cpp -o "$WORK/h_asan"
+        clang++ $ASAN_FLAGS tests/engine/convert_tool_test.cpp \
+          Sources/OpenKey/engine/Engine.cpp Sources/OpenKey/engine/Vietnamese.cpp \
+          Sources/OpenKey/engine/Macro.cpp Sources/OpenKey/engine/SmartSwitchKey.cpp \
+          Sources/OpenKey/engine/ConvertTool.cpp -o "$WORK/ct_asan"
+        "$WORK/ct_asan"
+        TAB=$(printf '\t')
+        count=0
+        while IFS="$TAB" read -r id opts keys want_text want_bs || [ -n "$id" ]; do
+          case "$id" in ''|'#'*) continue ;; esac
+          if [ "$opts" = "-" ]; then
+            out=$("$WORK/h_asan" "$keys")
+          else
+            # shellcheck disable=SC2086
+            out=$("$WORK/h_asan" $opts "$keys")
+          fi
+          got_text=${out%%"$TAB"bs=*}
+          rest=${out#*"$TAB"bs=}
+          got_bs=${rest%%"$TAB"*}
+          if [ "$got_text" != "$want_text" ] || { [ "$want_bs" != "-" ] && [ "$got_bs" != "$want_bs" ]; }; then
+            echo "FAIL ASan $id: got=[$got_text] bs=$got_bs want=[$want_text] bs=$want_bs" >&2
+            exit 1
+          fi
+          count=$((count + 1))
+        done < tests/engine/cases.tsv
+        echo "asan_ubsan_pass=$count"
+
+  macos:
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build OpenKey Debug (unsigned)
+      run: xcodebuild -project Sources/OpenKey/macOS/OpenKey.xcodeproj -scheme OpenKey -configuration Debug CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO MACOSX_DEPLOYMENT_TARGET=10.13 build
+
+    - name: Build OpenKey Release (unsigned)
+      run: xcodebuild -project Sources/OpenKey/macOS/OpenKey.xcodeproj -scheme OpenKey -configuration Release CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO MACOSX_DEPLOYMENT_TARGET=10.13 build
+
+    - name: Syntax-check OpenKeyHelper
+      run: clang -fsyntax-only -fobjc-arc -isysroot "$(xcrun --show-sdk-path)" Sources/OpenKey/macOS/OpenKeyHelper/AppDelegate.m

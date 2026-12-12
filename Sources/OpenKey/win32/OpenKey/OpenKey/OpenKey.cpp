@@ -13,6 +13,7 @@ redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #include "stdafx.h"
 #include "AppDelegate.h"
+#include <string.h>
 
 #pragma comment(lib, "imm32")
 #define IMC_GETOPENSTATUS 0x0005
@@ -25,7 +26,7 @@ redistribute your new version, it MUST be open source.
 #define MASK_WIN				0x20
 #define MASK_SCROLL				0x40
 
-#define OTHER_CONTROL_KEY (_flag & MASK_ALT) || (_flag & MASK_CONTROL)
+#define OTHER_CONTROL_KEY ((_flag & MASK_ALT) || (_flag & MASK_CONTROL) || (_flag & MASK_WIN))
 #define DYNA_DATA(macro, pos) (macro ? pData->macroData[pos] : pData->charData[pos])
 #define EMPTY_HOTKEY 0xFE0000FE
 
@@ -71,10 +72,38 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
 
+static void installHooks() {
+	HINSTANCE hInstance = GetModuleHandle(NULL);
+	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
+	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
+	hSystemEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, winEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+}
+
 void OpenKeyFree() {
-	UnhookWindowsHookEx(hMouseHook);
-	UnhookWindowsHookEx(hKeyboardHook);
-	UnhookWinEvent(hSystemEvent);
+	if (hMouseHook) {
+		UnhookWindowsHookEx(hMouseHook);
+		hMouseHook = NULL;
+	}
+	if (hKeyboardHook) {
+		UnhookWindowsHookEx(hKeyboardHook);
+		hKeyboardHook = NULL;
+	}
+	if (hSystemEvent) {
+		UnhookWinEvent(hSystemEvent);
+		hSystemEvent = NULL;
+	}
+}
+
+void OpenKeyReinitHooks() {
+	OpenKeyFree();
+	installHooks();
+	_flag = 0;
+	_lastFlag = 0;
+	_hasJustUsedHotKey = false;
+	_isFlagKey = false;
+	_keycode = 0;
+	startNewSession();
+	_syncKey.clear();
 }
 
 void OpenKeyInit() {
@@ -149,7 +178,7 @@ void OpenKeyInit() {
 	if (GetKeyState(VK_LMENU) < 0 || GetKeyState(VK_RMENU) < 0) _flag |= MASK_ALT;
 	if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) _flag |= MASK_WIN;
 	if (GetKeyState(VK_NUMLOCK) < 0) _flag |= MASK_NUMLOCK;
-	if (GetKeyState(VK_CAPITAL) == 1) _flag |= MASK_CAPITAL;
+	if ((GetKeyState(VK_CAPITAL) & 0x0001) != 0) _flag |= MASK_CAPITAL;
 	if (GetKeyState(VK_SCROLL) < 0) _flag |= MASK_SCROLL;
 
 	//init and load macro data
@@ -163,10 +192,7 @@ void OpenKeyInit() {
 	initSmartSwitchKey((Byte*)data, (int)smartSwitchKeySize);
 
 	//init hook
-	HINSTANCE hInstance = GetModuleHandle(NULL);
-	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
-	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
-	hSystemEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, winEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+	installHooks();
 }
 
 void saveSmartSwitchKeyData() {
@@ -208,7 +234,87 @@ static void SendCombineKey(const Uint16& key1, const Uint16& key2, const DWORD& 
 	SendInput(1, keyEvent, sizeof(INPUT));
 }
 
+static inline bool isWinLetterKey(Uint16 vkCode) {
+	return vkCode >= 'A' && vkCode <= 'Z';
+}
+
+static inline bool isWinEngineKey(Uint16 vkCode) {
+	if ((vkCode >= '0' && vkCode <= '9') || (vkCode >= 'A' && vkCode <= 'Z')) {
+		return true;
+	}
+	switch (vkCode) {
+	case VK_BACK:
+	case VK_TAB:
+	case VK_RETURN:
+	case VK_SPACE:
+	case VK_ESCAPE:
+	case VK_PRIOR:
+	case VK_NEXT:
+	case VK_END:
+	case VK_HOME:
+	case VK_LEFT:
+	case VK_UP:
+	case VK_RIGHT:
+	case VK_DOWN:
+	case VK_DELETE:
+	case VK_OEM_1:
+	case VK_OEM_PLUS:
+	case VK_OEM_COMMA:
+	case VK_OEM_MINUS:
+	case VK_OEM_PERIOD:
+	case VK_OEM_2:
+	case VK_OEM_3:
+	case VK_OEM_4:
+	case VK_OEM_5:
+	case VK_OEM_6:
+	case VK_OEM_7:
+	case VK_OEM_8:
+	case VK_OEM_102:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool isWindowsNotepad() {
+	const string& exe = OpenKeyHelper::getFrontMostAppExecuteName();
+	return _stricmp(exe.c_str(), "notepad.exe") == 0;
+}
+
+static inline HWND getNotepadFocusHwnd() {
+	HWND fg = GetForegroundWindow();
+	if (!fg) return NULL;
+	DWORD tid = GetWindowThreadProcessId(fg, NULL);
+	if (!tid) return NULL;
+	GUITHREADINFO gti = { 0 };
+	gti.cbSize = sizeof(GUITHREADINFO);
+	if (GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) {
+		return gti.hwndFocus;
+	}
+	return NULL;
+}
+
+static inline void sendUnicodeChar(Uint16 ch, HWND notepadFocus) {
+	if (notepadFocus) {
+		SendMessage(notepadFocus, WM_CHAR, (WPARAM)ch, 0);
+	} else {
+		prepareUnicodeEvent(keyEvent[0], ch, true);
+		prepareUnicodeEvent(keyEvent[1], ch, false);
+		SendInput(2, keyEvent, sizeof(INPUT));
+	}
+}
+
+static inline void sendOneBackspace(HWND notepadFocus) {
+	if (notepadFocus) {
+		SendMessage(notepadFocus, WM_KEYDOWN, VK_BACK, 0);
+		SendMessage(notepadFocus, WM_KEYUP, VK_BACK, 0);
+	} else {
+		SendInput(2, backspaceEvent, sizeof(INPUT));
+	}
+}
+
 static void SendKeyCode(Uint32 data) {
+	HWND notepadFocus = isWindowsNotepad() ? getNotepadFocusHwnd() : NULL;
 	_newChar = (Uint16)data;
 	if (!(data & CHAR_CODE_MASK)) {
 		if (IS_DOUBLE_CODE(vCodeTable)) //VNI
@@ -221,29 +327,21 @@ static void SendKeyCode(Uint32 data) {
 			prepareKeyEvent(keyEvent[1], _newChar, false);
 			SendInput(2, keyEvent, sizeof(INPUT));
 		} else {
-			prepareUnicodeEvent(keyEvent[0], _newChar, true);
-			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendUnicodeChar(_newChar, notepadFocus);
 		}
 	} else {
 		if (vCodeTable == 0) { //unicode 2 bytes code
-			prepareUnicodeEvent(keyEvent[0], _newChar, true);
-			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendUnicodeChar(_newChar, notepadFocus);
 		} else if (vCodeTable == 1 || vCodeTable == 2 || vCodeTable == 4) { //others such as VNI Windows, TCVN3: 1 byte code
 			_newCharHi = HIBYTE(_newChar);
 			_newChar = LOBYTE(_newChar);
 
-			prepareUnicodeEvent(keyEvent[0], _newChar, true);
-			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendUnicodeChar(_newChar, notepadFocus);
 
 			if (_newCharHi > 32) {
 				if (vCodeTable == 2) //VNI
 					InsertKeyLength(2);
-				prepareUnicodeEvent(keyEvent[0], _newCharHi, true);
-				prepareUnicodeEvent(keyEvent[1], _newCharHi, false);
-				SendInput(2, keyEvent, sizeof(INPUT));
+				sendUnicodeChar(_newCharHi, notepadFocus);
 			} else {
 				if (vCodeTable == 2) //VNI
 					InsertKeyLength(1);
@@ -254,30 +352,24 @@ static void SendKeyCode(Uint32 data) {
 			_uniChar[0] = _newChar;
 			_uniChar[1] = _newCharHi > 0 ? (_unicodeCompoundMark[_newCharHi - 1]) : 0;
 			InsertKeyLength(_newCharHi > 0 ? 2 : 1);
-			prepareUnicodeEvent(keyEvent[0], _uniChar[0], true);
-			prepareUnicodeEvent(keyEvent[1], _uniChar[0], false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendUnicodeChar(_uniChar[0], notepadFocus);
 			if (_newCharHi > 0) {
-				prepareUnicodeEvent(keyEvent[0], _uniChar[1], true);
-				prepareUnicodeEvent(keyEvent[1], _uniChar[1], false);
-				SendInput(2, keyEvent, sizeof(INPUT));
+				sendUnicodeChar(_uniChar[1], notepadFocus);
 			}
 		}
 	}
 }
 
 static void SendBackspace() {
-	SendInput(2, backspaceEvent, sizeof(INPUT));
+	HWND notepadFocus = isWindowsNotepad() ? getNotepadFocusHwnd() : NULL;
+	sendOneBackspace(notepadFocus);
 	if (vSupportMetroApp && OpenKeyHelper::getLastAppExecuteName().compare("ApplicationFrameHost.exe") == 0) {//Metro App
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 	}
-	if (IS_DOUBLE_CODE(vCodeTable)) { //VNI or Unicode Compound
+	if (IS_DOUBLE_CODE(vCodeTable) && !_syncKey.empty()) { //VNI or Unicode Compound
 		if (_syncKey.back() > 1) {
-			/*if (!(vCodeTable == 3 && containUnicodeCompoundApp(FRONT_APP))) {
-				SendInput(2, backspaceEvent, sizeof(INPUT));
-			}*/
-			SendInput(2, backspaceEvent, sizeof(INPUT));
+			sendOneBackspace(notepadFocus);
 			if (vSupportMetroApp && OpenKeyHelper::getLastAppExecuteName().compare("ApplicationFrameHost.exe") == 0) {//Metro App
 				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
@@ -301,8 +393,8 @@ static void SendEmptyCharacter() {
 static void SendNewCharString(const bool& dataFromMacro = false) {
 	_j = 0;
 	_newCharSize = dataFromMacro ? (Uint16)pData->macroData.size() : pData->newCharCount;
-	if (_newCharString.size() < _newCharSize) {
-		_newCharString.resize(_newCharSize);
+	if (_newCharString.size() < (size_t)_newCharSize * 2 + 2) {
+		_newCharString.resize((size_t)_newCharSize * 2 + 2);
 	}
 	_willSendControlKey = false;
 	
@@ -359,7 +451,10 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 	if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //if is restore
 		if (keyCodeToCharacter(_keycode) != 0) {
 			_newCharSize++;
-			_newCharString[_j++] = keyCodeToCharacter(_keycode | ((_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL) ? CAPS_MASK : 0));
+			const bool shift = (_flag & MASK_SHIFT) != 0;
+			const bool caps = (_flag & MASK_CAPITAL) != 0;
+			const bool isUpper = isWinLetterKey(_keycode) ? (shift != caps) : shift;
+			_newCharString[_j++] = keyCodeToCharacter(_keycode | (isUpper ? CAPS_MASK : 0));
 		} else {
 			_willSendControlKey = true;
 		}
@@ -368,10 +463,18 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 		startNewSession();
 	}
 
-	OpenKeyHelper::setClipboardText((LPCTSTR)_newCharString.data(), _newCharSize + 1, CF_UNICODETEXT);
+	HWND notepadFocus = isWindowsNotepad() ? getNotepadFocusHwnd() : NULL;
+	if (notepadFocus) {
+		for (int idx = 0; idx < _j; ++idx) {
+			SendMessage(notepadFocus, WM_CHAR, (WPARAM)_newCharString[idx], 0);
+		}
+	} else {
+		_newCharString[_j] = 0;
+		OpenKeyHelper::setClipboardText((LPCTSTR)_newCharString.data(), _j + 1, CF_UNICODETEXT);
 
-	//Send shift + insert
-	SendCombineKey(KEY_LEFT_SHIFT, VK_INSERT, 0, KEYEVENTF_EXTENDEDKEY);
+		//Send shift + insert
+		SendCombineKey(KEY_LEFT_SHIFT, VK_INSERT, 0, KEYEVENTF_EXTENDEDKEY);
+	}
 	
 	//the case when hCode is vRestore or vRestoreAndStartNewSession,
 	//the word is invalid and last key is control key such as TAB, LEFT ARROW, RIGHT ARROW,...
@@ -417,9 +520,7 @@ static void SendPureCharacter(const Uint16& ch) {
 	if (ch < 128)
 		SendKeyCode(ch);
 	else {
-		prepareUnicodeEvent(keyEvent[0], ch, true);
-		prepareUnicodeEvent(keyEvent[1], ch, false);
-		SendInput(2, keyEvent, sizeof(INPUT));
+		sendUnicodeChar(ch, isWindowsNotepad() ? getNotepadFocusHwnd() : NULL);
 		if (IS_DOUBLE_CODE(vCodeTable)) {
 			InsertKeyLength(1);
 		}
@@ -428,7 +529,7 @@ static void SendPureCharacter(const Uint16& ch) {
 
 static void handleMacro() {
 	//fix autocomplete
-	if (vFixRecommendBrowser) {
+	if (vFixRecommendBrowser && !isWindowsNotepad()) {
 		SendEmptyCharacter();
 		pData->backspaceCount++;
 	}
@@ -451,72 +552,95 @@ static void handleMacro() {
 			}
 		}
 	}
-	SendKeyCode(_keycode | (_flag & MASK_SHIFT ? CAPS_MASK : 0));
+	const bool shift = (_flag & MASK_SHIFT) != 0;
+	const bool caps = (_flag & MASK_CAPITAL) != 0;
+	const bool isUpper = isWinLetterKey(_keycode) ? (shift != caps) : shift;
+	SendKeyCode(_keycode | (isUpper ? CAPS_MASK : 0));
 }
 
-static bool SetModifierMask(const Uint16& vkCode) {
-	// For caps lock case, toggling the flag isn't enough. We need to check the actual state, which should be done before each key press.
-	// Example: the caps lock state can be changed without the key being pressed, or the key toggle is made with admin privilege, making the app not able to detect the change.
-	if (GetKeyState(VK_CAPITAL) == 1) _flag |= MASK_CAPITAL;
-	else _flag &= ~MASK_CAPITAL;
-
-	if (vkCode == VK_LSHIFT || vkCode == VK_RSHIFT) _flag |= MASK_SHIFT;
-	else if (vkCode == VK_LCONTROL || vkCode == VK_RCONTROL) _flag |= MASK_CONTROL;
-	else if (vkCode == VK_LMENU || vkCode == VK_RMENU) _flag |= MASK_ALT;
-	else if (vkCode == VK_LWIN || vkCode == VK_RWIN) _flag |= MASK_WIN;
-	else if (vkCode == VK_NUMLOCK) _flag |= MASK_NUMLOCK;
-	else if (vkCode == VK_SCROLL) _flag |= MASK_SCROLL;
-	else { 
-		_isFlagKey = false;
-		return false; 
-	}
-	_isFlagKey = true;
-	return true;
+static Uint32 modifierMaskForVk(Uint16 vkCode) {
+	if (vkCode == VK_LSHIFT || vkCode == VK_RSHIFT || vkCode == VK_SHIFT) return MASK_SHIFT;
+	if (vkCode == VK_LCONTROL || vkCode == VK_RCONTROL || vkCode == VK_CONTROL) return MASK_CONTROL;
+	if (vkCode == VK_LMENU || vkCode == VK_RMENU || vkCode == VK_MENU) return MASK_ALT;
+	if (vkCode == VK_LWIN || vkCode == VK_RWIN) return MASK_WIN;
+	if (vkCode == VK_NUMLOCK) return MASK_NUMLOCK;
+	if (vkCode == VK_SCROLL) return MASK_SCROLL;
+	return 0;
 }
 
-static bool UnsetModifierMask(const Uint16& vkCode) {
-	if (vkCode == VK_LSHIFT || vkCode == VK_RSHIFT) _flag &= ~MASK_SHIFT;
-	else if (vkCode == VK_LCONTROL || vkCode == VK_RCONTROL) _flag &= ~MASK_CONTROL;
-	else if (vkCode == VK_LMENU || vkCode == VK_RMENU) _flag &= ~MASK_ALT;
-	else if (vkCode == VK_LWIN || vkCode == VK_RWIN) _flag &= ~MASK_WIN;
-	else if (vkCode == VK_NUMLOCK) _flag &= ~MASK_NUMLOCK;
-	else if (vkCode == VK_SCROLL) _flag &= ~MASK_SCROLL;
-	else { 
-		_isFlagKey = false;
-		return false; 
+static bool SyncModifierState(const Uint16& vkCode, bool isKeyDown) {
+	Uint32 liveFlag = 0;
+	if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) || (GetAsyncKeyState(VK_RSHIFT) & 0x8000)) liveFlag |= MASK_SHIFT;
+	if ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) || (GetAsyncKeyState(VK_RCONTROL) & 0x8000)) liveFlag |= MASK_CONTROL;
+	if ((GetAsyncKeyState(VK_LMENU) & 0x8000) || (GetAsyncKeyState(VK_RMENU) & 0x8000)) liveFlag |= MASK_ALT;
+	if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) liveFlag |= MASK_WIN;
+	if (GetAsyncKeyState(VK_NUMLOCK) & 0x8000) liveFlag |= MASK_NUMLOCK;
+	if ((GetKeyState(VK_CAPITAL) & 0x0001) != 0) liveFlag |= MASK_CAPITAL;
+	if (GetAsyncKeyState(VK_SCROLL) & 0x8000) liveFlag |= MASK_SCROLL;
+
+	const Uint32 keyMask = modifierMaskForVk(vkCode);
+	if (keyMask != 0) {
+		if (isKeyDown) {
+			liveFlag |= keyMask;
+		} else {
+			bool siblingDown = false;
+			if (vkCode == VK_LSHIFT) siblingDown = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
+			else if (vkCode == VK_RSHIFT) siblingDown = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
+			else if (vkCode == VK_LCONTROL) siblingDown = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+			else if (vkCode == VK_RCONTROL) siblingDown = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
+			else if (vkCode == VK_LMENU) siblingDown = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
+			else if (vkCode == VK_RMENU) siblingDown = (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0;
+			else if (vkCode == VK_LWIN) siblingDown = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+			else if (vkCode == VK_RWIN) siblingDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
+			if (!siblingDown) {
+				liveFlag &= ~keyMask;
+			}
+		}
 	}
-	_isFlagKey = true;
-	return true;
+
+	_flag = liveFlag;
+	const Uint32 hotkeyBits = liveFlag & ~MASK_CAPITAL;
+	if (keyMask != 0 && !isKeyDown) {
+		_lastFlag &= (hotkeyBits | keyMask);
+	} else {
+		_lastFlag &= hotkeyBits;
+	}
+	_isFlagKey = (keyMask != 0);
+	return _isFlagKey;
 }
 
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
+	if (nCode < 0) {
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
 	keyboardData = (KBDLLHOOKSTRUCT *)lParam;
 	//ignore my event
 	if (keyboardData->dwExtraInfo != 0) {
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+	if (keyboardData->vkCode == VK_CAPITAL) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 	
 	//ignore if IME pad is open when typing Japanese/Chinese...
 	HWND hWnd = GetForegroundWindow();
 	HWND hIME = ImmGetDefaultIMEWnd(hWnd);
-	LRESULT isImeON = SendMessage(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0);
+	LRESULT isImeON = hIME ? SendMessage(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0) : 0;
 	if (isImeON) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 	
 	//check modifier key
-	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
-		//LOG(L"Key down: %d\n", keyboardData->vkCode);
-		SetModifierMask((Uint16)keyboardData->vkCode);
-	} else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
-		//LOG(L"Key up: %d\n", keyboardData->vkCode);
-		UnsetModifierMask((Uint16)keyboardData->vkCode);
+	const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+	const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+	if (isKeyDown || isKeyUp) {
+		SyncModifierState((Uint16)keyboardData->vkCode, isKeyDown);
 	}
-	if (!_isFlagKey && wParam != WM_KEYUP && wParam != WM_SYSKEYUP)
+	if (!_isFlagKey && !isKeyUp)
 		_keycode = (Uint16)keyboardData->vkCode;
 
 	//switch language shortcut; convert hotkey
-	if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && !_isFlagKey && _keycode != 0) {
+	if (isKeyDown && !_isFlagKey && _keycode != 0) {
 		if (GET_SWITCH_KEY(vSwitchKeyStatus) != _keycode && GET_SWITCH_KEY(convertToolHotKey) != _keycode) {
 			_lastFlag = 0;
 		} else {
@@ -535,9 +659,10 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		}
 		_hasJustUsedHotKey = _lastFlag != 0;
 	} else if (_isFlagKey) {
-		if (_lastFlag == 0 || _lastFlag < _flag)
-			_lastFlag = _flag;
-		else if (_lastFlag > _flag) {
+		const Uint32 curHotkeyFlag = _flag & ~MASK_CAPITAL;
+		if (_lastFlag == 0 || _lastFlag < curHotkeyFlag)
+			_lastFlag = curHotkeyFlag;
+		else if (_lastFlag > curHotkeyFlag) {
 			//check switch
 			if (checkHotKey(vSwitchKeyStatus, GET_SWITCH_KEY(vSwitchKeyStatus) != 0xFE)) {
 				switchLanguage();
@@ -554,36 +679,52 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			if (vTempOffOpenKey && !_hasJustUsedHotKey && _lastFlag & MASK_ALT) {
 				vTempOffEngine();
 			}
-			_lastFlag = _flag;
+			_lastFlag = curHotkeyFlag;
 			_hasJustUsedHotKey = false;
 		}
 		_keycode = 0;
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
+	if (isKeyDown && !isWinEngineKey(_keycode)) {
+		startNewSession();
+		if (IS_DOUBLE_CODE(vCodeTable)) {
+			_syncKey.clear();
+		}
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
 	//if is in english mode
 	if (vLanguage == 0) {
-		if (vUseMacro && vUseMacroInEnglishMode && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
-			vEnglishMode(((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) ? vKeyEventState::KeyDown : vKeyEventState::MouseDown),
+		if (vUseMacro && vUseMacroInEnglishMode && isKeyDown) {
+			const bool shift = (_flag & MASK_SHIFT) != 0;
+			const bool caps = (_flag & MASK_CAPITAL) != 0;
+			const bool isUpper = isWinLetterKey(_keycode) ? (shift != caps) : shift;
+			vEnglishMode(vKeyEventState::KeyDown,
 				_keycode,
-				(_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL),
+				isUpper,
 				OTHER_CONTROL_KEY);
 
 			if (pData->code == vReplaceMaro) { //handle macro in english mode
 				handleMacro();
-				return NULL;
+				return -1;
 			}
 		}
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
 	//handle keyboard
-	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+	if (isKeyDown) {
 		//send event signal to Engine
+		const bool shift = (_flag & MASK_SHIFT) != 0;
+		const bool caps = (_flag & MASK_CAPITAL) != 0;
+		const Uint8 capsStatus = isWinLetterKey(_keycode)
+			? ((shift && caps) ? 0 : (shift ? 1 : (caps ? 2 : 0)))
+			: (shift ? 1 : 0);
 		vKeyHandleEvent(vKeyEvent::Keyboard,
 						vKeyEventState::KeyDown,
 						_keycode,
-						(_flag & MASK_SHIFT && _flag & MASK_CAPITAL) ? 0 : (_flag & MASK_SHIFT ? 1 : (_flag & MASK_CAPITAL ? 2 : 0)),
+						capsStatus,
 						OTHER_CONTROL_KEY);
 		if (pData->code == vDoNothing) { //do nothing
 			if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
@@ -593,7 +734,8 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 					if (_syncKey.size() > 0) {
 						if (_syncKey.back() > 1 && (vCodeTable == 2 || vCodeTable == 3)) {
 							//send one more backspace
-							SendInput(2, backspaceEvent, sizeof(INPUT));
+							HWND notepadFocus = isWindowsNotepad() ? getNotepadFocusHwnd() : NULL;
+							sendOneBackspace(notepadFocus);
 						}
 						_syncKey.pop_back();
 					}
@@ -604,7 +746,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 		} else if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //handle result signal
 			//fix autocomplete
-			if (vFixRecommendBrowser && pData->extCode != 4) {
+			if (vFixRecommendBrowser && pData->extCode != 4 && !isWindowsNotepad()) {
 				if (vFixChromiumBrowser && 
 					std::find(_chromiumBrowser.begin(), _chromiumBrowser.end(), OpenKeyHelper::getLastAppExecuteName()) != _chromiumBrowser.end()) {
 					SendCombineKey(KEY_LEFT_SHIFT, KEY_LEFT, 0, KEYEVENTF_EXTENDEDKEY);
@@ -633,7 +775,8 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 					}
 				}
 				if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
-					SendKeyCode(_keycode | ((_flag & MASK_CAPITAL) || (_flag & MASK_SHIFT) ? CAPS_MASK : 0));
+					const bool isUpper = isWinLetterKey(_keycode) ? (shift != caps) : shift;
+					SendKeyCode(_keycode | (isUpper ? CAPS_MASK : 0));
 				}
 				if (pData->code == vRestoreAndStartNewSession) {
 					startNewSession();
@@ -681,16 +824,19 @@ VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, H
 		vTempOffEngine(false);
 		if (vUseSmartSwitchKey && (_languageTemp & 0x01) != vLanguage) {
 			if (_languageTemp != -1) {
-				vLanguage = _languageTemp;
+				vLanguage = _languageTemp & 0x01;
 				AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
 			} else {
 				saveSmartSwitchKeyData();
 			}
 		}
 		startNewSession();
-		if (vRememberCode && (_languageTemp >> 1) != vCodeTable) { //for remember table code feature
+		if (IS_DOUBLE_CODE(vCodeTable)) {
+			_syncKey.clear();
+		}
+		if (vRememberCode && ((_languageTemp >> 1) & 0x07) != vCodeTable) { //for remember table code feature
 			if (_languageTemp != -1) {
-				AppDelegate::getInstance()->onTableCode(_languageTemp >> 1);
+				AppDelegate::getInstance()->onTableCode((_languageTemp >> 1) & 0x07);
 			} else {
 				saveSmartSwitchKeyData();
 			}

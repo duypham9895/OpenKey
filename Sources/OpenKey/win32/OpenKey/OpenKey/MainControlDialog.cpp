@@ -642,8 +642,10 @@ void MainControlDialog::requestRestartAsAdmin() {
             MB_ICONEXCLAMATION | MB_YESNO
         );
         if (msgboxID == IDYES) {
-            PostQuitMessage(0);
-            ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), 0, 0, SW_SHOWNORMAL);
+            INT_PTR res = (INT_PTR)ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), L"--no-elevate", 0, SW_SHOWNORMAL);
+            if (res > 32) {
+                AppDelegate::getInstance()->onOpenKeyExit();
+            }
         }
     }
     else {
