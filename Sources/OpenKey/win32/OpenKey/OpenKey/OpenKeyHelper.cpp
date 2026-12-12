@@ -29,6 +29,7 @@ static TCHAR _executePath[MAX_PATH];
 static bool _hasGetPath = false;
 
 static DWORD _cacheProcessId = 0, _tempProcessId = 0;
+static bool _cacheIsUnknown = false;
 static HWND _tempWnd;
 static TCHAR _exePath[1024] = { 0 };
 static LPCTSTR _exeName = _exePath;
@@ -41,36 +42,46 @@ int CF_HTML = RegisterClipboardFormat(_T("HTML Format"));
 int CF_OPENKEY = RegisterClipboardFormat(_T("OpenKey Format"));
 
 void OpenKeyHelper::openKey() {
-	LONG nError = RegOpenKeyEx(HKEY_CURRENT_USER, sk, NULL, KEY_ALL_ACCESS, &hKey);
-	if (nError == ERROR_FILE_NOT_FOUND) 	{
-		nError = RegCreateKeyEx(HKEY_CURRENT_USER, sk, NULL, NULL, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY, NULL, &hKey, NULL);
+	LONG nError = RegOpenKeyEx(HKEY_CURRENT_USER, sk, 0, KEY_ALL_ACCESS, &hKey);
+	if (nError == ERROR_FILE_NOT_FOUND) {
+		nError = RegCreateKeyEx(HKEY_CURRENT_USER, sk, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &hKey, NULL);
 	}
-	if (nError) {
+	if (nError != ERROR_SUCCESS) {
+		hKey = NULL;
 		LOG(L"result %d\n", nError);
 	}
 }
 
 void OpenKeyHelper::setRegInt(LPCTSTR key, const int & val) {
 	openKey();
-	RegSetValueEx(hKey, key, 0, REG_DWORD, (LPBYTE)&val, sizeof(val));
-	RegCloseKey(hKey);
+	if (hKey) {
+		RegSetValueEx(hKey, key, 0, REG_DWORD, (LPBYTE)&val, sizeof(val));
+		RegCloseKey(hKey);
+		hKey = NULL;
+	}
 }
 
 int OpenKeyHelper::getRegInt(LPCTSTR key, const int & defaultValue) {
 	openKey();
 	int val = defaultValue;
-	DWORD size = sizeof(val);
-	if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, (LPBYTE)&val, &size)) {
-		val = defaultValue;
+	if (hKey) {
+		DWORD size = sizeof(val);
+		if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, (LPBYTE)&val, &size)) {
+			val = defaultValue;
+		}
+		RegCloseKey(hKey);
+		hKey = NULL;
 	}
-	RegCloseKey(hKey);
 	return val;
 }
 
 void OpenKeyHelper::setRegBinary(LPCTSTR key, const BYTE * pData, const int & size) {
 	openKey();
-	RegSetValueEx(hKey, key, 0, REG_BINARY, pData, size);
-	RegCloseKey(hKey);
+	if (hKey) {
+		RegSetValueEx(hKey, key, 0, REG_BINARY, pData, size);
+		RegCloseKey(hKey);
+		hKey = NULL;
+	}
 }
 
 BYTE * OpenKeyHelper::getRegBinary(LPCTSTR key, DWORD& outSize) {
@@ -79,36 +90,65 @@ BYTE * OpenKeyHelper::getRegBinary(LPCTSTR key, DWORD& outSize) {
 		delete[] _regData;
 		_regData = NULL;
 	}
+	outSize = 0;
+	if (!hKey) {
+		return NULL;
+	}
 	DWORD size = 0;
-	RegQueryValueEx(hKey, key, 0, 0, 0, &size);
-	_regData = new BYTE[size];
-	if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, _regData, &size)) {
-		delete[] _regData;
-		_regData = NULL;
+	if (ERROR_SUCCESS == RegQueryValueEx(hKey, key, 0, 0, 0, &size) && size > 0) {
+		_regData = new BYTE[size];
+		if (ERROR_SUCCESS != RegQueryValueEx(hKey, key, 0, 0, _regData, &size)) {
+			delete[] _regData;
+			_regData = NULL;
+			size = 0;
+		}
 	}
 	outSize = size;
 	RegCloseKey(hKey);
+	hKey = NULL;
 	return _regData;
 }
 
+static void runHiddenCommand(const wstring& exeName, const wstring& args) {
+	wchar_t sysDir[MAX_PATH] = { 0 };
+	UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+	wstring appPath = (len > 0 && len < MAX_PATH) ? (wstring(sysDir) + L"\\" + exeName) : exeName;
+	wstring cmd = L"\"" + appPath + L"\" " + args;
+	STARTUPINFOW si = { 0 };
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION pi = { 0 };
+	if (CreateProcessW(appPath.c_str(), &cmd[0], NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+}
+
 void OpenKeyHelper::registerRunOnStartup(const int& val) {
+	HKEY hStartupKey = NULL;
 	if (val) {
 		if (vRunAsAdmin) {
-			string path = wideStringToUtf8(getFullPath());
-			char buff[MAX_PATH];
-			sprintf_s(buff, "schtasks /create /sc onlogon /tn OpenKey /rl highest /tr \"%s\" /f", path.c_str());
-			WinExec(buff, SW_HIDE);
-		} else {
-			RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
+			if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, 0, KEY_SET_VALUE, &hStartupKey)) {
+				RegDeleteValue(hStartupKey, _T("OpenKey"));
+				RegCloseKey(hStartupKey);
+			}
 			wstring path = getFullPath();
-			RegSetValueEx(hKey, _T("OpenKey"), 0, REG_SZ, (byte*)path.c_str(), ((DWORD)path.size() + 1) * sizeof(TCHAR));
-			RegCloseKey(hKey);
+			wstring args = L"/create /sc onlogon /tn OpenKey /rl highest /tr \"\\\"" + path + L"\\\"\" /f";
+			runHiddenCommand(L"schtasks.exe", args);
+		} else {
+			if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, 0, KEY_SET_VALUE, &hStartupKey)) {
+				wstring quotedPath = L"\"" + getFullPath() + L"\"";
+				RegSetValueEx(hStartupKey, _T("OpenKey"), 0, REG_SZ, (const BYTE*)quotedPath.c_str(), ((DWORD)quotedPath.size() + 1) * sizeof(TCHAR));
+				RegCloseKey(hStartupKey);
+			}
 		}
 	} else {
-		RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
-		RegDeleteValue(hKey, _T("OpenKey"));
-		RegCloseKey(hKey);
-		WinExec("schtasks /delete  /tn OpenKey /f", SW_HIDE);
+		if (ERROR_SUCCESS == RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, 0, KEY_SET_VALUE, &hStartupKey)) {
+			RegDeleteValue(hStartupKey, _T("OpenKey"));
+			RegCloseKey(hStartupKey);
+		}
+		runHiddenCommand(L"schtasks.exe", L"/delete /tn OpenKey /f");
 	}
 }
 
@@ -123,27 +163,50 @@ LPTSTR OpenKeyHelper::getExecutePath() {
 
 string& OpenKeyHelper::getFrontMostAppExecuteName() {
 	_tempWnd = GetForegroundWindow();
-	GetWindowThreadProcessId(_tempWnd, &_tempProcessId);
-	if (_tempProcessId == _cacheProcessId) {
-		return _exeNameUtf8;
-	}
-	_cacheProcessId = _tempProcessId;
-	_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
-	GetProcessImageFileName((HMODULE)_proc, _exePath, 1024);
-	CloseHandle(_proc);
-	
-	if (wcscmp(_exePath, _T("")) == 0) {
+	if (!_tempWnd) {
 		return _unknownProgram;
 	}
-	_exeName = _tcsrchr(_exePath, '\\') + 1;
+	_tempProcessId = 0;
+	GetWindowThreadProcessId(_tempWnd, &_tempProcessId);
+	if (_tempProcessId == 0) {
+		return _unknownProgram;
+	}
+	if (_tempProcessId == _cacheProcessId) {
+		return _cacheIsUnknown ? _unknownProgram : _exeNameUtf8;
+	}
+	_exePath[0] = 0;
+	_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
+	if (_proc == NULL) {
+		_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, _tempProcessId);
+	}
+	if (_proc == NULL) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = true;
+		return _unknownProgram;
+	}
+	DWORD pathLen = GetProcessImageFileName(_proc, _exePath, (DWORD)(sizeof(_exePath) / sizeof(_exePath[0])));
+	CloseHandle(_proc);
+	_proc = NULL;
+	
+	if (pathLen == 0 || _exePath[0] == 0) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = true;
+		return _unknownProgram;
+	}
+	LPCTSTR slash = _tcsrchr(_exePath, _T('\\'));
+	_exeName = slash ? (slash + 1) : _exePath;
 	if (wcscmp(_exeName, _T("OpenKey64.exe")) == 0 ||
 		wcscmp(_exeName, _T("OpenKey32.exe")) == 0 || 
 		wcscmp(_exeName, _T("explorer.exe")) == 0) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = false;
 		return _exeNameUtf8;
 	}
 	int size_needed = WideCharToMultiByte(CP_UTF8, 0, _exeName, (int)lstrlen(_exeName), NULL, 0, NULL, NULL);
 	std::string strTo(size_needed, 0);
 	WideCharToMultiByte(CP_UTF8, 0, _exeName, (int)lstrlen(_exeName), &strTo[0], size_needed, NULL, NULL);
+	_cacheProcessId = _tempProcessId;
+	_cacheIsUnknown = false;
 	_exeNameUtf8 = strTo;
 	//LOG(L"%s\n", utf8ToWideString(_exeNameUtf8).c_str());
 	return _exeNameUtf8;
@@ -169,15 +232,17 @@ wstring OpenKeyHelper::getClipboardText(const int& type) {
 		return _T("");
 	}
 
-	// Get handle of clipboard object for ANSI text
+	// Get handle of clipboard object for Unicode text
 	HANDLE hData = GetClipboardData(type);
 	if (hData == nullptr) {
+		CloseClipboard();
 		return _T("");
 	}
 
 	// Lock the handle to get the actual text pointer
 	wchar_t * pszText = static_cast<wchar_t*>(GlobalLock(hData));
 	if (pszText == nullptr) {
+		CloseClipboard();
 		return _T("");
 	}
 
@@ -194,12 +259,28 @@ wstring OpenKeyHelper::getClipboardText(const int& type) {
 }
 
 void OpenKeyHelper::setClipboardText(LPCTSTR data, const int & len, const int& type) {
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, len * sizeof(WCHAR));
-	memcpy(GlobalLock(hMem), data, len * sizeof(WCHAR));
+	if (data == nullptr || len <= 0) {
+		return;
+	}
+	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (size_t)len * sizeof(WCHAR));
+	if (!hMem) {
+		return;
+	}
+	void* pMem = GlobalLock(hMem);
+	if (!pMem) {
+		GlobalFree(hMem);
+		return;
+	}
+	memcpy(pMem, data, (size_t)len * sizeof(WCHAR));
 	GlobalUnlock(hMem);
-	OpenClipboard(0);
+	if (!OpenClipboard(0)) {
+		GlobalFree(hMem);
+		return;
+	}
 	EmptyClipboard();
-	SetClipboardData(type, hMem);
+	if (!SetClipboardData(type, hMem)) {
+		GlobalFree(hMem);
+	}
 	CloseClipboard();
 }
 
@@ -211,46 +292,73 @@ bool OpenKeyHelper::quickConvert() {
 		return false;
 	}
 
-	string dataHTML, dataRTF;
+	string dataHTML;
 	wstring dataUnicode;
-
-	char* pHTML = 0, pRTF = 0;
-	wchar_t* pUnicode = 0;
+	bool hasHTML = false;
+	bool hasUnicode = false;
 
 	//HTML
 	HANDLE hData = GetClipboardData(CF_HTML);
 	if (hData) {
-		pHTML = static_cast<char*>(GlobalLock(hData));
-		GlobalUnlock(hData);
-	}
-	if (pHTML) {
-		dataHTML = pHTML;
-		dataHTML = convertUtil(dataHTML);
+		char* pHTML = static_cast<char*>(GlobalLock(hData));
+		if (pHTML) {
+			dataHTML = convertUtil(string(pHTML));
+			hasHTML = !dataHTML.empty();
+			GlobalUnlock(hData);
+		}
 	}
 
 	//UNICODE
 	hData = GetClipboardData(CF_UNICODETEXT);
 	if (hData) {
-		pUnicode = static_cast<wchar_t*>(GlobalLock(hData));
-		GlobalUnlock(hData);
-	}
-	if (pUnicode) {
-		dataUnicode = pUnicode;
-		dataUnicode = utf8ToWideString(convertUtil(wideStringToUtf8(dataUnicode)));
+		wchar_t* pUnicode = static_cast<wchar_t*>(GlobalLock(hData));
+		if (pUnicode) {
+			dataUnicode = utf8ToWideString(convertUtil(wideStringToUtf8(wstring(pUnicode))));
+			hasUnicode = !dataUnicode.empty();
+			GlobalUnlock(hData);
+		}
 	}
 
-	OpenClipboard(0);
+	if (!hasHTML && !hasUnicode) {
+		CloseClipboard();
+		return false;
+	}
+
 	EmptyClipboard();
 
-	HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (int)(dataHTML.size() + 1) * sizeof(char));
-	memcpy(GlobalLock(hMem), dataHTML.c_str(), (int)(dataHTML.size() + 1) * sizeof(char));
-	GlobalUnlock(hMem);
-	SetClipboardData(CF_HTML, hMem);
+	if (hasHTML) {
+		size_t htmlBytes = (dataHTML.size() + 1) * sizeof(char);
+		HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, htmlBytes);
+		if (hMem) {
+			void* pMem = GlobalLock(hMem);
+			if (pMem) {
+				memcpy(pMem, dataHTML.c_str(), htmlBytes);
+				GlobalUnlock(hMem);
+				if (!SetClipboardData(CF_HTML, hMem)) {
+					GlobalFree(hMem);
+				}
+			} else {
+				GlobalFree(hMem);
+			}
+		}
+	}
 
-	hMem = GlobalAlloc(GMEM_MOVEABLE, (int)(dataUnicode.size() + 1) * sizeof(wchar_t));
-	memcpy(GlobalLock(hMem), dataUnicode.c_str(), (int)(dataUnicode.size() + 1) * sizeof(wchar_t));
-	GlobalUnlock(hMem);
-	SetClipboardData(CF_UNICODETEXT, hMem);
+	if (hasUnicode) {
+		size_t uniBytes = (dataUnicode.size() + 1) * sizeof(wchar_t);
+		HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, uniBytes);
+		if (hMem) {
+			void* pMem = GlobalLock(hMem);
+			if (pMem) {
+				memcpy(pMem, dataUnicode.c_str(), uniBytes);
+				GlobalUnlock(hMem);
+				if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+					GlobalFree(hMem);
+				}
+			} else {
+				GlobalFree(hMem);
+			}
+		}
+	}
 
 	CloseClipboard();
 	return true;

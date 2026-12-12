@@ -21,16 +21,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 						_In_ int       nCmdShow)
 {
 	UNREFERENCED_PARAMETER(hPrevInstance);
-	UNREFERENCED_PARAMETER(lpCmdLine);
 	
 #if NDEBUG
 	//check the program is run as administrator mode
 	APP_GET_DATA(vRunAsAdmin, 0);
-	if (vRunAsAdmin && !IsUserAnAdmin()) {
+	const bool noElevate = (lpCmdLine != NULL && wcsstr(lpCmdLine, L"--no-elevate") != NULL);
+	if (vRunAsAdmin && !noElevate && !IsUserAnAdmin()) {
 		//create admin process
-		ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), 0, 0, SW_SHOWNORMAL);
-		return 1;
+		INT_PTR res = (INT_PTR)ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), L"--no-elevate", 0, SW_SHOWNORMAL);
+		if (res > 32) {
+			return 1;
+		}
 	}
+#else
+	UNREFERENCED_PARAMETER(lpCmdLine);
 #endif
 	AppDelegate app;
 	return app.run(hInstance);

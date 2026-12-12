@@ -80,6 +80,7 @@ static bool mapKey(char c, Uint16& key, bool& shift) {
         case '"': key = KEY_QUOTE; shift = true; return true;
         case '(': key = KEY_9; shift = true; return true;
         case ')': key = KEY_0; shift = true; return true;
+        case '>': key = KEY_DOT; shift = true; return true;
         case '|': key = KEY_TAB; return true;
     }
     return false;
@@ -196,8 +197,9 @@ int main(int argc, char** argv) {
             }
 #define OPT(x) if (!strcmp(name, #x)) { x = value; continue; }
             OPT(vInputType) OPT(vCheckSpelling) OPT(vUseModernOrthography) OPT(vQuickTelex)
-            OPT(vRestoreIfWrongSpelling) OPT(vUseMacro) OPT(vUpperCaseFirstChar) OPT(vAllowConsonantZFWJ)
-            OPT(vQuickStartConsonant) OPT(vQuickEndConsonant) OPT(vFreeMark) OPT(vLanguage)
+            OPT(vRestoreIfWrongSpelling) OPT(vUseMacro) OPT(vAutoCapsMacro) OPT(vUpperCaseFirstChar)
+            OPT(vAllowConsonantZFWJ) OPT(vQuickStartConsonant) OPT(vQuickEndConsonant) OPT(vFreeMark)
+            OPT(vLanguage)
 #undef OPT
             if (!strcmp(name, "vMacroOnTab")) {
                 if (&vMacroOnTab == nullptr) {

@@ -23,6 +23,8 @@ extern void OnTableCodeChange(void);
 extern void OnInputMethodChanged(void);
 extern void RequestNewSession(void);
 extern void OnActiveAppChanged(void);
+extern void queryFrontMostApp(void);
+extern void OpenKeyResetModifierState(void);
 
 //see document in Engine.h
 int vLanguage = 1;
@@ -95,6 +97,8 @@ extern bool convertToolDontAlertWhenCompleted;
     //new session on each Secure Input change: idea from ntanvinh/OpenKey 240927b353, GPL-3.0)
     NSMenuItem* mnuSecureInput;
     NSMenuItem* mnuSecureInputSeparator;
+    NSTimer* _secureInputTimer;
+    id<NSObject> _latencyActivity;
     BOOL _secureInputOn;
     pid_t _secureInputPID;
     pid_t _secureInputFrontPID;
@@ -163,9 +167,12 @@ extern bool convertToolDontAlertWhenCompleted;
     vShowIconOnDock = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"vShowIconOnDock"];
     if (vShowIconOnDock)
         [NSApp setActivationPolicy: NSApplicationActivationPolicyRegular];
-    
-    if (vSwitchKeyStatus & 0x8000)
-        NSBeep();
+
+    // Prevent App Nap / low-QoS throttling so the CGEventTap does not time out
+    // under memory pressure or system stalls (PR #340).
+    _latencyActivity = [[NSProcessInfo processInfo]
+        beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
+                          reason:@"Low-latency Vietnamese keyboard input tap"];
 
     [self createStatusBarMenu];
     [self startSecureInputCheck];
@@ -205,7 +212,17 @@ extern bool convertToolDontAlertWhenCompleted;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)aNotification {
-    // Insert code here to tear down your application
+    if (_secureInputTimer != nil) {
+        [_secureInputTimer invalidate];
+        _secureInputTimer = nil;
+    }
+    [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+    [OpenKeyManager stopEventTap];
+    if (_latencyActivity != nil) {
+        [[NSProcessInfo processInfo] endActivity:_latencyActivity];
+        _latencyActivity = nil;
+    }
 }
 
 -(void) createStatusBarMenu {
@@ -308,14 +325,15 @@ extern bool convertToolDontAlertWhenCompleted;
     vFreeMark = 0; [[NSUserDefaults standardUserDefaults] setInteger:vFreeMark forKey:@"FreeMark"];
     vCheckSpelling = 1; [[NSUserDefaults standardUserDefaults] setInteger:vCheckSpelling forKey:@"Spelling"];
     vCodeTable = 0; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"CodeTable"];
-    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vCodeTable forKey:@"SwitchKeyStatus"];
+    vSwitchKeyStatus = DEFAULT_SWITCH_STATUS; [[NSUserDefaults standardUserDefaults] setInteger:vSwitchKeyStatus forKey:@"SwitchKeyStatus"];
     vQuickTelex = 0; [[NSUserDefaults standardUserDefaults] setInteger:vQuickTelex forKey:@"QuickTelex"];
     vUseModernOrthography = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseModernOrthography forKey:@"ModernOrthography"];
     vRestoreIfWrongSpelling = 0; [[NSUserDefaults standardUserDefaults] setInteger:vRestoreIfWrongSpelling forKey:@"RestoreIfInvalidWord"];
     vFixRecommendBrowser = 1; [[NSUserDefaults standardUserDefaults] setInteger:vFixRecommendBrowser forKey:@"FixRecommendBrowser"];
     vUseMacro = 1; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacro forKey:@"UseMacro"];
     vUseMacroInEnglishMode = 0; [[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"UseMacroInEnglishMode"];
-    vSendKeyStepByStep = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUseMacroInEnglishMode forKey:@"SendKeyStepByStep"];
+    vAutoCapsMacro = 0; [[NSUserDefaults standardUserDefaults] setInteger:vAutoCapsMacro forKey:@"vAutoCapsMacro"];
+    vSendKeyStepByStep = 0; [[NSUserDefaults standardUserDefaults] setInteger:vSendKeyStepByStep forKey:@"SendKeyStepByStep"];
     vUseSmartSwitchKey = 1;[[NSUserDefaults standardUserDefaults] setInteger:vUseSmartSwitchKey forKey:@"UseSmartSwitchKey"];
     vUpperCaseFirstChar = 0;[[NSUserDefaults standardUserDefaults] setInteger:vUpperCaseFirstChar forKey:@"UpperCaseFirstChar"];
     vTempOffSpelling = 0;[[NSUserDefaults standardUserDefaults] setInteger:vTempOffSpelling forKey:@"vTempOffSpelling"];
@@ -339,6 +357,22 @@ extern bool convertToolDontAlertWhenCompleted;
 
 -(void)setRunOnStartup:(BOOL)val {
     CFStringRef appId = (__bridge CFStringRef)@"com.tuyenmai.OpenKeyHelper";
+    if (@available(macOS 13.0, *)) {
+        // Disable legacy helper so macOS does not keep both helper and main app as Login Items.
+        SMLoginItemSetEnabled(appId, NO);
+        NSError *error = nil;
+        SMAppService *service = [SMAppService mainAppService];
+        if (val) {
+            if (service.status != SMAppServiceStatusEnabled) {
+                [service registerAndReturnError:&error];
+            }
+        } else {
+            if (service.status == SMAppServiceStatusEnabled) {
+                [service unregisterAndReturnError:&error];
+            }
+        }
+        return;
+    }
     SMLoginItemSetEnabled(appId, val);
 }
 
@@ -425,27 +459,23 @@ extern bool convertToolDontAlertWhenCompleted;
         [mnuVietnameseLocaleCP1258 setState:NSControlStateValueOn];
     }
     vCodeTable = (int)intCode;
-    
-    //
-    NSInteger intRunOnStartup = [[NSUserDefaults standardUserDefaults] integerForKey:@"RunOnStartup"];
-    [self setRunOnStartup:intRunOnStartup ? YES : NO];
+}
 
+-(void)setInputMethod:(int)lang willNotify:(BOOL)willNotify {
+    int normalized = lang ? 1 : 0;
+    vLanguage = normalized;
+    [[NSUserDefaults standardUserDefaults] setInteger:normalized forKey:@"InputMethod"];
+
+    [self fillData];
+    [viewController fillData];
+
+    if (willNotify)
+        OnInputMethodChanged();
 }
 
 -(void)onImputMethodChanged:(BOOL)willNotify {
     NSInteger intInputMethod = [[NSUserDefaults standardUserDefaults] integerForKey:@"InputMethod"];
-    if (intInputMethod == 0)
-        intInputMethod = 1;
-    else
-        intInputMethod = 0;
-    vLanguage = (int)intInputMethod;
-    [[NSUserDefaults standardUserDefaults] setInteger:intInputMethod forKey:@"InputMethod"];
-
-    [self fillData];
-    [viewController fillData];
-    
-    if (willNotify)
-        OnInputMethodChanged();
+    [self setInputMethod:(intInputMethod == 0 ? 1 : 0) willNotify:willNotify];
 }
 
 #pragma mark -StatusBar menu action
@@ -478,15 +508,31 @@ extern bool convertToolDontAlertWhenCompleted;
     [self onCodeTableChanged:(int)menuItem.tag];
 }
 
+-(void)presentWindow:(NSWindow*)window {
+    if (window == nil) return;
+    if (![window isVisible]) {
+        NSRect frame = window.frame;
+        BOOL onScreen = NO;
+        for (NSScreen *screen in [NSScreen screens]) {
+            if (NSIntersectsRect(frame, screen.visibleFrame)) {
+                onScreen = YES;
+                break;
+            }
+        }
+        if (!onScreen) {
+            [window center];
+        }
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:nil];
+    [window setLevel:NSFloatingWindowLevel];
+}
+
 -(void)onConvertTool {
     if (_convertWC == nil) {
         _convertWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"ConvertWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_convertWC.window isVisible])
-        return;
-    [_convertWC.window makeKeyAndOrderFront:nil];
-    [_convertWC.window setLevel:NSFloatingWindowLevel];
+    [self presentWindow:_convertWC.window];
 }
 
 -(void)onQuickConvert {
@@ -503,36 +549,21 @@ extern bool convertToolDontAlertWhenCompleted;
     if (_mainWC == nil) {
         _mainWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"OpenKey"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_mainWC.window isVisible]) {
-        return;
-    }
-    [_mainWC.window makeKeyAndOrderFront:nil];
-    [_mainWC.window setLevel:NSFloatingWindowLevel];
+    [self presentWindow:_mainWC.window];
 }
 
 -(void) onMacroSelected {
     if (_macroWC == nil) {
         _macroWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"MacroWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_macroWC.window isVisible])
-        return;
-    
-    [_macroWC.window makeKeyAndOrderFront:nil];
-    [_macroWC.window setLevel:NSFloatingWindowLevel];
+    [self presentWindow:_macroWC.window];
 }
 
 -(void) onAboutSelected {
     if (_aboutWC == nil) {
         _aboutWC = [[NSStoryboard storyboardWithName:@"Main" bundle:nil] instantiateControllerWithIdentifier:@"AboutWindow"];
     }
-    //[OpenKeyManager showDockIcon:YES];
-    if ([_aboutWC.window isVisible])
-        return;
-
-    [_aboutWC.window makeKeyAndOrderFront:nil];
-    [_aboutWC.window setLevel:NSFloatingWindowLevel];
+    [self presentWindow:_aboutWC.window];
 }
 
 #pragma mark -Short key event
@@ -543,21 +574,44 @@ extern bool convertToolDontAlertWhenCompleted;
 
 #pragma mark Reset OpenKey after mac computer awake
 -(void)receiveWakeNote: (NSNotification*)note {
-    [OpenKeyManager initEventTap];
+    if ([OpenKeyManager isInited]) {
+        [OpenKeyManager ensureEventTapActive];
+    } else {
+        [OpenKeyManager initEventTap];
+    }
+    OpenKeyResetModifierState();
+    RequestNewSession();
+    [self checkSecureInput];
 }
 
 -(void)receiveSleepNote: (NSNotification*)note {
     [OpenKeyManager stopEventTap];
 }
 
+-(void)receiveUnlockOrSessionActiveNote: (NSNotification*)note {
+    if ([OpenKeyManager isInited]) {
+        [OpenKeyManager ensureEventTapActive];
+    } else {
+        [OpenKeyManager initEventTap];
+    }
+    OpenKeyResetModifierState();
+    RequestNewSession();
+    [self checkSecureInput];
+}
+
 -(void)receiveActiveSpaceChanged: (NSNotification*)note {
     RequestNewSession();
+    [self checkSecureInput];
 }
 
 -(void)activeAppChanged: (NSNotification*)note {
     [self checkSecureInput];
-    if (vUseSmartSwitchKey && [OpenKeyManager isInited]) {
-        OnActiveAppChanged();
+    if ([OpenKeyManager isInited]) {
+        if (vUseSmartSwitchKey || vRememberCode) {
+            OnActiveAppChanged();
+        } else {
+            queryFrontMostApp();
+        }
     }
 }
 
@@ -589,9 +643,13 @@ extern bool convertToolDontAlertWhenCompleted;
 -(void)startSecureInputCheck {
     //macOS posts no notification when Secure Input changes, so check it on a slow timer
     //(IsSecureEventInputEnabled measured ~25us/call) and on every app switch
-    NSTimer* timer = [NSTimer timerWithTimeInterval:2.0 target:self selector:@selector(checkSecureInput) userInfo:nil repeats:YES];
-    timer.tolerance = 1.0;
-    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    if (_secureInputTimer != nil) {
+        [_secureInputTimer invalidate];
+        _secureInputTimer = nil;
+    }
+    _secureInputTimer = [NSTimer timerWithTimeInterval:2.0 target:self selector:@selector(checkSecureInput) userInfo:nil repeats:YES];
+    _secureInputTimer.tolerance = 1.0;
+    [[NSRunLoop mainRunLoop] addTimer:_secureInputTimer forMode:NSRunLoopCommonModes];
     [self checkSecureInput];
 }
 
@@ -683,5 +741,14 @@ extern bool convertToolDontAlertWhenCompleted;
     [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
                                                            selector: @selector(activeAppChanged:)
                                                                name: NSWorkspaceDidActivateApplicationNotification object: NULL];
+
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver: self
+                                                           selector: @selector(receiveUnlockOrSessionActiveNote:)
+                                                               name: NSWorkspaceSessionDidBecomeActiveNotification object: NULL];
+
+    [[NSDistributedNotificationCenter defaultCenter] addObserver: self
+                                                        selector: @selector(receiveUnlockOrSessionActiveNote:)
+                                                            name: @"com.apple.screenIsUnlocked"
+                                                          object: nil];
 }
 @end

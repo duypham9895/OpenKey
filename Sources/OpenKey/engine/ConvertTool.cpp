@@ -50,8 +50,8 @@ static Uint16 getUnicodeCompoundMarkIndex(const Uint16& mark) {
 
 string convertUtil(const string& sourceString) {
     wstring data = utf8ToWideString(sourceString);
-    Uint16 t = 0, target;
-    int j, k, p;
+    Uint32 sourceCharCode = 0, target = 0;
+    int codeTableRow, codeTableCol, extraCharsConsumed;
     vector<wchar_t> _temp;
     bool hasBreak = false;
     bool shouldUpperCase = false;
@@ -59,114 +59,109 @@ string convertUtil(const string& sourceString) {
         shouldUpperCase = true;
     if (convertToolToAllNonCaps)
         shouldUpperCase = false;
-    
-    for (int i = 0; i < data.size(); i++) {
-        p = 0;
-        //find char with tone/mark
-        if (i < data.size() - 1) {
+
+    for (size_t i = 0; i < data.size(); i++) {
+        extraCharsConsumed = 0;
+        bool matched = false;
+
+        // Try 2-char sequences first for multi-byte encodings (VNI, CP1258, Unicode Compound)
+        if (i + 1 < data.size()) {
             switch (convertToolFromCode) {
-                case 2: //VNI
-                case 4: //1258
-                    t = (Uint16)data[i] | (data[i+1] << 8);
-                    p = 1;
-                    break;
-                case 3:{ //Unicode Compound
-                    target = getUnicodeCompoundMarkIndex(data[i+1]);
-                    if (target > 0){
-                        t = (Uint16)data[i] | target;
-                        p = 1;
-                    } else {
-                        t = (Uint16)data[i];
+                case 2: // VNI
+                case 4: // 1258
+                    sourceCharCode = (Uint32)(Uint16)data[i] | ((Uint32)(Uint16)data[i + 1] << 8);
+                    if (findKeyCode(sourceCharCode, convertToolFromCode, codeTableRow, codeTableCol)) {
+                        matched = true;
+                        extraCharsConsumed = 1;
                     }
                     break;
-                }
+                case 3: // Unicode Compound
+                    target = getUnicodeCompoundMarkIndex((Uint16)data[i + 1]);
+                    if (target > 0) {
+                        sourceCharCode = (Uint32)(Uint16)data[i] | target;
+                        if (findKeyCode(sourceCharCode, convertToolFromCode, codeTableRow, codeTableCol)) {
+                            matched = true;
+                            extraCharsConsumed = 1;
+                        }
+                    }
+                    break;
                 default:
-                    t = (Uint16)data[i];
                     break;
-            }
-            
-            if (findKeyCode(t, convertToolFromCode, j, k)) {
-                i += p;
-                target = _codeTable[convertToolToCode][j][k];
-                if ((convertToolToAllCaps || shouldUpperCase) && k % 2 != 0) {
-                    target = _codeTable[convertToolToCode][j][k-1];
-                } else if ((convertToolToAllNonCaps || !shouldUpperCase) && k % 2 == 0) {
-                    target = _codeTable[convertToolToCode][j][k+1];
-                }
-                
-                //remove mark/tone
-                if (convertToolRemoveMark) {
-                    target = keyCodeToCharacter((Uint8)j);
-                    if (convertToolToAllCaps) {
-                        target = towupper(target);
-                    } else if (convertToolToAllNonCaps) {
-                        target = towlower(target);
-                    }
-                }
-                
-                if (convertToolToCode == 0 || convertToolToCode == 1) { //Unicode
-                    _temp.push_back(target);
-                } else if (convertToolToCode == 2 || convertToolToCode == 4) { //VNI, VN Locale 1258
-                    if (HIBYTE(target) > 32) {
-                        _temp.push_back((Uint8)target);
-                        _temp.push_back(target>>8);
-                    } else {
-                        _temp.push_back((Uint8)target);
-                    }
-                } else if (convertToolToCode == 3) { //Unicode Compound
-                    if ((target >> 13) > 0) {
-                        _temp.push_back(target & 0x1FFF);
-                        _temp.push_back(_unicodeCompoundMark[(target>>13) - 1]);
-                    } else {
-                        _temp.push_back(target);
-                    }
-                }
-                shouldUpperCase = false;
-                hasBreak = false;
-                continue;
             }
         }
-        
-        //find primary keycode first
-        t = (Uint16)data[i];
-        if (findKeyCode(t, convertToolFromCode, j, k)) {
-            target = _codeTable[convertToolToCode][j][k];
-            if ((convertToolToAllCaps || shouldUpperCase) && k % 2 != 0) {
-                target = _codeTable[convertToolToCode][j][k-1];
-            } else if ((convertToolToAllNonCaps || !shouldUpperCase) && k % 2 == 0) {
-                target = _codeTable[convertToolToCode][j][k+1];
+
+        // Fall back to single character lookup (also covers the last character)
+        if (!matched) {
+            sourceCharCode = (Uint32)(Uint16)data[i];
+            matched = findKeyCode(sourceCharCode, convertToolFromCode, codeTableRow, codeTableCol);
+        }
+
+        if (matched) {
+            i += extraCharsConsumed;
+            // Default case-ambiguous entries (e.g., TCVN3 accented vowels) to lowercase
+            if (codeTableCol % 2 == 0) {
+                const vector<Uint16>& srcRow = _codeTable[convertToolFromCode][codeTableRow];
+                if ((size_t)(codeTableCol + 1) < srcRow.size() && srcRow[codeTableCol] == srcRow[codeTableCol + 1]) {
+                    codeTableCol++;
+                }
             }
-            
+            target = _codeTable[convertToolToCode][codeTableRow][codeTableCol];
+            if ((convertToolToAllCaps || shouldUpperCase) && codeTableCol % 2 != 0) {
+                target = _codeTable[convertToolToCode][codeTableRow][codeTableCol - 1];
+            } else if (convertToolToAllNonCaps && codeTableCol % 2 == 0) {
+                target = _codeTable[convertToolToCode][codeTableRow][codeTableCol + 1];
+            }
+
             //remove mark/tone
             if (convertToolRemoveMark) {
-                target = keyCodeToCharacter((Uint8)j);
-                if (convertToolToAllCaps) {
+                target = keyCodeToCharacter((Uint8)codeTableRow);
+                if (convertToolToAllCaps || shouldUpperCase) {
                     target = towupper(target);
-                } else if (convertToolToAllNonCaps){
+                } else if (convertToolToAllNonCaps) {
+                    target = towlower(target);
+                } else if (codeTableCol % 2 == 0) {
+                    target = towupper(target);
+                } else {
                     target = towlower(target);
                 }
             }
-            
-            _temp.push_back(target);
+
+            if (convertToolToCode == 0 || convertToolToCode == 1) { //Unicode
+                _temp.push_back((wchar_t)target);
+            } else if (convertToolToCode == 2 || convertToolToCode == 4) { //VNI, VN Locale 1258
+                if (HIBYTE(target) > 32) {
+                    _temp.push_back((wchar_t)(Uint8)target);
+                    _temp.push_back((wchar_t)(target >> 8));
+                } else {
+                    _temp.push_back((wchar_t)(Uint8)target);
+                }
+            } else if (convertToolToCode == 3) { //Unicode Compound
+                if ((target >> 13) > 0) {
+                    _temp.push_back((wchar_t)(target & 0x1FFF));
+                    _temp.push_back((wchar_t)_unicodeCompoundMark[(target >> 13) - 1]);
+                } else {
+                    _temp.push_back((wchar_t)target);
+                }
+            }
             shouldUpperCase = false;
             hasBreak = false;
             continue;
         }
-        
+
         //if dont find => normal char
         if (convertToolToAllCaps || shouldUpperCase)
             _temp.push_back(towupper(data[i]));
-        else if (convertToolToAllNonCaps || !shouldUpperCase)
+        else if (convertToolToAllNonCaps)
             _temp.push_back(towlower(data[i]));
         else
             _temp.push_back(data[i]);
-        
-        if (t == '\n' || (hasBreak && t == ' ')) {
+
+        if (sourceCharCode == '\n' || (hasBreak && sourceCharCode == ' ')) {
             if (convertToolToCapsFirstLetter || convertToolToCapsEachWord)
                 shouldUpperCase = true;
-        } else if (t == ' ' && convertToolToCapsEachWord) {
+        } else if (sourceCharCode == ' ' && convertToolToCapsEachWord) {
             shouldUpperCase = true;
-        } else if (std::find(_breakCode.begin(), _breakCode.end(), t) != _breakCode.end()) {
+        } else if (std::find(_breakCode.begin(), _breakCode.end(), sourceCharCode) != _breakCode.end()) {
             hasBreak = true;
         } else {
             shouldUpperCase = false;
