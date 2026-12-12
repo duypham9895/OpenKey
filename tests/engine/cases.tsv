@@ -214,3 +214,65 @@ r1-b3-vni-dak9	-ovInputType=1 -ovCheckSpelling=0	Dak9 	Đak 	-
 r1-b7-gap-bs-midword	-ovRestoreIfWrongSpelling=1	offix<icial 	ofiicial 	3
 # known gap, same mechanism as master tv,tv: a macro right after a quote-closed macro does not fire
 r1-b4-gap-adjacent	-ovInputType=1	"test"r 	"TEST"r 	-
+#
+# --- upstream issue 344 #1: backspace removes every KeyState belonging to the deleted char ---
+i344-1-vni-chu	-ovInputType=1 -ovRestoreIfWrongSpelling=1	chu71<a5k 	cha5k 	-
+i344-1-vni-duoc	-ovInputType=1 -ovRestoreIfWrongSpelling=1	d9u7o7c5<<k 	d9u7k 	-
+i344-1-vni-a11-bs	-ovInputType=1 -ovRestoreIfWrongSpelling=1	a11<2k 	a2k 	-
+i344-1-telex-chuws	-ovRestoreIfWrongSpelling=1	chuws<ajk 	chajk 	-
+i344-1-telex-dduwowcj	-ovRestoreIfWrongSpelling=1	dduwowcj<<k 	dduwk 	-
+i344-1-telex-dduowcj	-ovRestoreIfWrongSpelling=1	dduowcj<<k 	dduwk 	-
+#
+# --- upstream issue 344 #2: repeated trailing vowels keep the mark on the real vowel ---
+i344-2-vni-duuu	-ovInputType=1 -ovCheckSpelling=0	d9u2uu	đùuu	-
+i344-2-vni-mayy	-ovInputType=1	may2y	màyy	-
+i344-2-vni-giii	-ovInputType=1	gi2ii	gìii	-
+i344-2-vni-gii	-ovInputType=1	gi2i	gìi	-
+i344-2-telex-duuu	-ovCheckSpelling=0	ddufuu	đùuu	-
+i344-2-telex-mayy	-	mayfy	màyy	-
+i344-2-telex-giii	-	gifii	gìii	-
+i344-2-telex-gii	-	gifi	gìi	-
+# Guards for #344 #2: oo, ư u, gi+vowel must remain identical
+i344-2-guard-vni-xoong	-ovInputType=1	xoong2	xoòng	-
+i344-2-guard-vni-boong	-ovInputType=1	boong1	boóng	-
+i344-2-guard-vni-thoong	-ovInputType=1	thoong2	thoòng	-
+i344-2-guard-vni-luu	-ovInputType=1	luu71	lứu	-
+i344-2-guard-vni-cuu	-ovInputType=1	cuu71	cứu	-
+i344-2-guard-vni-gia	-ovInputType=1	gia1	giá	-
+i344-2-guard-vni-giuong	-ovInputType=1	giuo7ng2	giường	-
+i344-2-guard-vni-giu	-ovInputType=1	giu74	giữ	-
+i344-2-guard-telex-xoong	-	xooongf	xoòng	-
+i344-2-guard-telex-luu	-	luuws	lứu	-
+i344-2-guard-telex-giuong	-	giuwowngf	giường	-
+#
+# --- upstream issue 344 #3: VNI unmatched 7/8 keeps the digit instead of dropping it ---
+i344-3-vni-dot87	-ovInputType=1	d9ot87	đot87	-
+i344-3-vni-an76	-ovInputType=1	a8n76	ăn76	-
+i344-3-vni-phoi87	-ovInputType=1	pho6i87	phôi87	-
+i344-3-vni-o87	-ovInputType=1	o87	o87	-
+i344-3-vni-a76	-ovInputType=1	a76	a76	-
+i344-3-vni-a71	-ovInputType=1	a71	a71	-
+# Guards for #344 #3
+i344-3-guard-vni-hoat	-ovInputType=1	hoat8	hoăt	-
+i344-3-guard-vni-ua	-ovInputType=1	ua7	ưa	-
+i344-3-guard-vni-phoi	-ovInputType=1	pho7i	phơi	-
+i344-3-guard-vni-an	-ovInputType=1	a6n	ân	-
+i344-3-guard-vni-dot	-ovInputType=1	d9o7t5	đợt	-
+i344-3-guard-vni-nguoi	-ovInputType=1	nguo7i2	người	-
+i344-3-guard-vni-viet	-ovInputType=1	vie65t	việt	-
+i344-3-guard-vni-thua	-ovInputType=1	thu7a	thưa	-
+#
+# --- Uppercase Th + uo7 -> Thuở (previously raw compare failed on uppercase T) ---
+e1-vni-Thuo	-ovInputType=1	Thuo73	Thuở	-
+e1-vni-THUO	-ovInputType=1	THUO73	THUỞ	-
+e1-telex-Thuo	-	Thuowr	Thuở	-
+#
+# --- upstream issue 285, AutoCapsMacro (#249), and leading w/[ UB guards ---
+i285-vni-gt-no-caps	-ovInputType=1 -ovUpperCaseFirstChar=1	a> o6 	a> ô 	-
+i285-vni-bs-no-caps	-ovInputType=1 -ovUpperCaseFirstChar=1	a. <o6 	a.ô 	-
+i285-vni-dot-space-caps	-ovInputType=1 -ovUpperCaseFirstChar=1	a. o6 	a. Ô 	-
+ub-telex-leading-w	-	w	ư	-
+ub-telex-leading-bracket	-	[	ơ	-
+macro-autocaps-vni-Tv	-ovInputType=1 -ovAutoCapsMacro=1	Tv 	Tiếng Việt 	-
+macro-autocaps-vni-TV	-ovInputType=1 -ovAutoCapsMacro=1	TV 	TIẾNG VIỆT 	-
+macro-autocaps-telex-TV	-ovAutoCapsMacro=1	TV 	TIẾNG VIỆT 	-

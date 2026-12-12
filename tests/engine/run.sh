@@ -80,6 +80,10 @@ if [ "${1:-}" = "compare" ]; then
 fi
 
 build "$ROOT/Sources/OpenKey/engine" "$WORK/h"
+"$CXX" -std=c++17 -w -I"$ROOT/Sources/OpenKey/engine" "$HERE/convert_tool_test.cpp" \
+    "$ROOT/Sources/OpenKey/engine/Engine.cpp" "$ROOT/Sources/OpenKey/engine/Vietnamese.cpp" \
+    "$ROOT/Sources/OpenKey/engine/Macro.cpp" "$ROOT/Sources/OpenKey/engine/SmartSwitchKey.cpp" \
+    "$ROOT/Sources/OpenKey/engine/ConvertTool.cpp" -o "$WORK/ct"
 pass=0; fail=0
 TAB=$(printf '\t')
 while IFS="$TAB" read -r id opts keys want_text want_bs || [ -n "$id" ]; do
@@ -96,5 +100,6 @@ while IFS="$TAB" read -r id opts keys want_text want_bs || [ -n "$id" ]; do
             "$id" "$keys" "$opts" "$want_text" "$want_bs" "$got_text" "$got_bs"
     fi
 done < "$HERE/cases.tsv"
+"$WORK/ct" || fail=$((fail + 1))
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
