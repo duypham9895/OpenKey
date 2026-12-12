@@ -150,11 +150,23 @@ void* vKeyInit() {
     _stateIndex = 0;
     _undoCount = 0;
     _upperCaseStatus = 0;
+    tempDisableKey = false;
+    _spaceCount = 0;
+    _hasHandledMacro = false;
+    _hasHandleQuickConsonant = false;
+    _willTempOffEngine = false;
     memset(KeyStateWordIdx, 0, sizeof(KeyStateWordIdx));
     _useSpellCheckingBefore = vCheckSpelling;
     _typingStatesData.clear();
     _typingStates.clear();
     _longWordHelper.clear();
+    _specialChar.clear();
+    hMacroKey.clear();
+    hMacroData.clear();
+    hCode = vDoNothing;
+    hBPC = 0;
+    hNCC = 0;
+    hExt = 0;
     return &HookState;
 }
 

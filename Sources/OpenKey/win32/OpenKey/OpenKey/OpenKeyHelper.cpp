@@ -29,6 +29,7 @@ static TCHAR _executePath[MAX_PATH];
 static bool _hasGetPath = false;
 
 static DWORD _cacheProcessId = 0, _tempProcessId = 0;
+static bool _cacheIsUnknown = false;
 static HWND _tempWnd;
 static TCHAR _exePath[1024] = { 0 };
 static LPCTSTR _exeName = _exePath;
@@ -171,15 +172,16 @@ string& OpenKeyHelper::getFrontMostAppExecuteName() {
 		return _unknownProgram;
 	}
 	if (_tempProcessId == _cacheProcessId) {
-		return _exeNameUtf8;
+		return _cacheIsUnknown ? _unknownProgram : _exeNameUtf8;
 	}
-	_cacheProcessId = _tempProcessId;
 	_exePath[0] = 0;
 	_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
 	if (_proc == NULL) {
 		_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, _tempProcessId);
 	}
 	if (_proc == NULL) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = true;
 		return _unknownProgram;
 	}
 	DWORD pathLen = GetProcessImageFileName(_proc, _exePath, (DWORD)(sizeof(_exePath) / sizeof(_exePath[0])));
@@ -187,6 +189,8 @@ string& OpenKeyHelper::getFrontMostAppExecuteName() {
 	_proc = NULL;
 	
 	if (pathLen == 0 || _exePath[0] == 0) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = true;
 		return _unknownProgram;
 	}
 	LPCTSTR slash = _tcsrchr(_exePath, _T('\\'));
@@ -194,11 +198,15 @@ string& OpenKeyHelper::getFrontMostAppExecuteName() {
 	if (wcscmp(_exeName, _T("OpenKey64.exe")) == 0 ||
 		wcscmp(_exeName, _T("OpenKey32.exe")) == 0 || 
 		wcscmp(_exeName, _T("explorer.exe")) == 0) {
+		_cacheProcessId = _tempProcessId;
+		_cacheIsUnknown = false;
 		return _exeNameUtf8;
 	}
 	int size_needed = WideCharToMultiByte(CP_UTF8, 0, _exeName, (int)lstrlen(_exeName), NULL, 0, NULL, NULL);
 	std::string strTo(size_needed, 0);
 	WideCharToMultiByte(CP_UTF8, 0, _exeName, (int)lstrlen(_exeName), &strTo[0], size_needed, NULL, NULL);
+	_cacheProcessId = _tempProcessId;
+	_cacheIsUnknown = false;
 	_exeNameUtf8 = strTo;
 	//LOG(L"%s\n", utf8ToWideString(_exeNameUtf8).c_str());
 	return _exeNameUtf8;

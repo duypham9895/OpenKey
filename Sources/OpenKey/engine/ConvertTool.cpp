@@ -98,6 +98,13 @@ string convertUtil(const string& sourceString) {
 
         if (matched) {
             i += extraCharsConsumed;
+            // Default case-ambiguous entries (e.g., TCVN3 accented vowels) to lowercase
+            if (codeTableCol % 2 == 0) {
+                const vector<Uint16>& srcRow = _codeTable[convertToolFromCode][codeTableRow];
+                if ((size_t)(codeTableCol + 1) < srcRow.size() && srcRow[codeTableCol] == srcRow[codeTableCol + 1]) {
+                    codeTableCol++;
+                }
+            }
             target = _codeTable[convertToolToCode][codeTableRow][codeTableCol];
             if ((convertToolToAllCaps || shouldUpperCase) && codeTableCol % 2 != 0) {
                 target = _codeTable[convertToolToCode][codeTableRow][codeTableCol - 1];

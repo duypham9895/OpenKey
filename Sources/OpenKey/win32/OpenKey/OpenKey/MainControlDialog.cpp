@@ -633,7 +633,6 @@ void MainControlDialog::onUpdateButton() {
 }
 
 void MainControlDialog::requestRestartAsAdmin() {
-    OpenKeyHelper::registerRunOnStartup(false);
     if (vRunAsAdmin && !IsUserAnAdmin()) {
         int msgboxID = MessageBox(
             hDlg,
@@ -642,13 +641,17 @@ void MainControlDialog::requestRestartAsAdmin() {
             MB_ICONEXCLAMATION | MB_YESNO
         );
         if (msgboxID == IDYES) {
+            OpenKeyHelper::registerRunOnStartup(false);
             INT_PTR res = (INT_PTR)ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), L"--no-elevate", 0, SW_SHOWNORMAL);
             if (res > 32) {
                 AppDelegate::getInstance()->onOpenKeyExit();
+            } else {
+                OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
             }
         }
     }
     else {
+        OpenKeyHelper::registerRunOnStartup(false);
         OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
     }
 }

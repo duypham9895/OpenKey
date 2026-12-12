@@ -409,14 +409,18 @@ void SystemTrayHelper::createSystemTrayIcon(const HINSTANCE& hIns) {
 }
 
 void SystemTrayHelper::removeSystemTray() {
-	if (nid.hWnd) {
-		KillTimer(nid.hWnd, TRAY_RETRY_TIMER_ID);
+	HWND hWnd = nid.hWnd;
+	if (hWnd) {
+		KillTimer(hWnd, TRAY_RETRY_TIMER_ID);
 		if (wtsRegistered) {
-			WTSUnRegisterSessionNotification(nid.hWnd);
+			WTSUnRegisterSessionNotification(hWnd);
 			wtsRegistered = false;
 		}
 		Shell_NotifyIcon(NIM_DELETE, &nid);
 		nid.hWnd = NULL;
 	}
 	trayIconAdded = false;
+	if (hWnd && IsWindow(hWnd)) {
+		DestroyWindow(hWnd);
+	}
 }

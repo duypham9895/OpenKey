@@ -93,6 +93,41 @@ int main() {
     convertToolToCode = 0;
     check("roundtrip-compound-last-char", convertUtil(compStr), "cá");
 
+    // 7. TCVN3 (convertToolFromCode = 1) accented vowels must default to lowercase
+    resetConvertFlags();
+    convertToolFromCode = 0;
+    convertToolToCode = 1; // TCVN3
+    std::string tcvn3Lower = convertUtil("tiếng việt");
+    std::string tcvn3DakLak = convertUtil("Đắk Lắk");
+    std::string tcvn3UpperPairs = convertUtil("Ân Ôn Ươ Êm Đêm");
+    std::string tcvn3Mixed = convertUtil("ơi tiếng việt");
+
+    resetConvertFlags();
+    convertToolFromCode = 1;
+    convertToolToCode = 0;
+    check("tcvn3-to-unicode-lower", convertUtil(tcvn3Lower), "tiếng việt");
+    check("tcvn3-to-unicode-daklak", convertUtil(tcvn3DakLak), "Đắk Lắk");
+    check("tcvn3-to-unicode-upper-pairs", convertUtil(tcvn3UpperPairs), "Ân Ôn Ươ Êm Đêm");
+
+    resetConvertFlags();
+    convertToolFromCode = 1;
+    convertToolToCode = 0;
+    convertToolRemoveMark = true;
+    check("tcvn3-remove-mark-lower", convertUtil(tcvn3Lower), "tieng viet");
+    check("tcvn3-remove-mark-daklak", convertUtil(tcvn3DakLak), "Dak Lak");
+
+    resetConvertFlags();
+    convertToolFromCode = 1;
+    convertToolToCode = 0;
+    convertToolToAllCaps = true;
+    check("tcvn3-all-caps", convertUtil(tcvn3Lower), "TIẾNG VIỆT");
+
+    resetConvertFlags();
+    convertToolFromCode = 1;
+    convertToolToCode = 0;
+    convertToolToCapsEachWord = true;
+    check("tcvn3-caps-each-word", convertUtil(tcvn3Mixed), "Ơi Tiếng Việt");
+
     std::printf("convert_tool: pass=%d fail=%d\n", pass, fail);
     return fail == 0 ? 0 : 1;
 }

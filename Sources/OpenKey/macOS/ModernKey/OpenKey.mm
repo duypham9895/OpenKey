@@ -669,6 +669,13 @@ extern "C" {
             SendEmptyCharacter();
             pData->backspaceCount++;
         }
+
+        if (shouldUseSelectionReplacement(FRONT_APP) && pData->backspaceCount > 0) {
+            for (int i = 0; i < pData->backspaceCount; i++) {
+                SendShiftAndLeftArrow();
+            }
+            pData->backspaceCount = 0;
+        }
         
         //send backspace
         if (pData->backspaceCount > 0) {
@@ -756,7 +763,7 @@ extern "C" {
             NSRunningApplication *targetApp = [NSRunningApplication runningApplicationWithProcessIdentifier:_cachedTargetPid];
             _cachedTargetBundleId = targetApp.bundleIdentifier;
         }
-        if (type == kCGEventKeyDown && (vUseSmartSwitchKey || vRememberCode)) {
+        if ((type == kCGEventKeyDown || type == kCGEventFlagsChanged) && (vUseSmartSwitchKey || vRememberCode)) {
             NSString *smartTarget = CurrentTargetApp();
             if (smartTarget != nil && ![smartTarget isEqualToString:OPENKEY_BUNDLE] &&
                 ![smartTarget isEqualToString:_lastSmartSwitchedApp]) {

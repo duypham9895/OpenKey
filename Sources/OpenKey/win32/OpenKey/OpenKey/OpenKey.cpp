@@ -646,12 +646,14 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		} else {
 			if (GET_SWITCH_KEY(vSwitchKeyStatus) == _keycode && checkHotKey(vSwitchKeyStatus, GET_SWITCH_KEY(vSwitchKeyStatus) != 0xFE)) {
 				switchLanguage();
+				_lastFlag = 0;
 				_hasJustUsedHotKey = true;
 				_keycode = 0;
 				return -1;
 			}
 			if (GET_SWITCH_KEY(convertToolHotKey) == _keycode && checkHotKey(convertToolHotKey, GET_SWITCH_KEY(convertToolHotKey) != 0xFE)) {
 				AppDelegate::getInstance()->onQuickConvert();
+				_lastFlag = 0;
 				_hasJustUsedHotKey = true;
 				_keycode = 0;
 				return -1;
@@ -687,7 +689,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	}
 
 	if (isKeyDown && !isWinEngineKey(_keycode)) {
-		startNewSession();
+		vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
 		if (IS_DOUBLE_CODE(vCodeTable)) {
 			_syncKey.clear();
 		}

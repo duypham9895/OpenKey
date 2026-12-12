@@ -25,12 +25,12 @@ jobs:
         set -euo pipefail
         WORK=$(mktemp -d)
         trap 'rm -rf "$WORK"' EXIT
-        ASAN_FLAGS="-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -ISources/OpenKey/engine"
-        clang++ $ASAN_FLAGS tests/engine/engine_harness.cpp \
+        ASAN_FLAGS=(-std=c++17 -w -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -ISources/OpenKey/engine)
+        clang++ "${ASAN_FLAGS[@]}" tests/engine/engine_harness.cpp \
           Sources/OpenKey/engine/Engine.cpp Sources/OpenKey/engine/Vietnamese.cpp \
           Sources/OpenKey/engine/Macro.cpp Sources/OpenKey/engine/SmartSwitchKey.cpp \
           Sources/OpenKey/engine/ConvertTool.cpp -o "$WORK/h_asan"
-        clang++ $ASAN_FLAGS tests/engine/convert_tool_test.cpp \
+        clang++ "${ASAN_FLAGS[@]}" tests/engine/convert_tool_test.cpp \
           Sources/OpenKey/engine/Engine.cpp Sources/OpenKey/engine/Vietnamese.cpp \
           Sources/OpenKey/engine/Macro.cpp Sources/OpenKey/engine/SmartSwitchKey.cpp \
           Sources/OpenKey/engine/ConvertTool.cpp -o "$WORK/ct_asan"
